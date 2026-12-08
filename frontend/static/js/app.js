@@ -1,5 +1,6 @@
 /* SOC Analyst Portal - Frontend App */
 const state = {
+  reviewQueue: [],
   me: null,
   config: null,
   alerts: [],
@@ -98,6 +99,7 @@ function showPage(page) {
   const map = {
     overview: 'page-overview',
     alerts: 'page-alerts',
+    review: 'page-review',
     investigations: 'page-investigations',
     escalated: 'page-escalated',
     history: 'page-history',
@@ -107,11 +109,12 @@ function showPage(page) {
   const el = $(id);
   if (el) el.style.display = 'flex';
   $('pageTitle').textContent = ({
-    overview:'Overview', alerts:'Alerts', investigations:'My Investigations', escalated:'Escalated Incidents', history:'Incident History', settings:'Connections & Settings'
+    overview:'Overview', alerts:'Alerts', review:'Tier 1 Review Queue', investigations:'My Investigations', escalated:'Escalated Incidents', history:'Incident History', settings:'Connections & Settings'
   })[page] || 'Overview';
   $('pageEyebrow').textContent = page === 'settings' ? 'Administration' : 'Security Operations';
   if (page === 'settings') mountSettings();
   if (page === 'alerts') renderAlertsTable();
+  if (page === 'review') loadReviewQueue();
   if (page === 'investigations') renderInvestigations();
   if (page === 'escalated') renderEscalated();
   if (page === 'history') renderHistory();
@@ -337,8 +340,10 @@ async function init() {
     const av = document.querySelector('.user-avatar'); if (av) av.textContent = ((state.me && state.me.user) || 'A')[0].toUpperCase();
     await refreshStatus();
     const configured = !!(state.me && state.me.configured);
-    const adminInitialized = !!(state.me && state.me.admin_initialized);
-    if (!adminInitialized) { window.location.href = '/'; return; }
+    // Backward-compatible: older backend doesn't return admin_initialized
+    const adminInitialized = ('admin_initialized' in (state.me || {})) ? !!state.me.admin_initialized : true;
+    if (state.me && state.me.authenticated === false) { window.location.href = '/'; return; }
+    if (adminInitialized === false) { window.location.href = '/'; return; }
     fillSetupForm();
     if (!configured) {
       $('setupWizard').style.display = 'flex';
@@ -355,6 +360,45 @@ async function init() {
   } catch (e) {
     console.error(e);
   }
+}
+
+/* Review Queue (WF1-published incidents, separate from raw detections) */
+async function loadReviewQueue() {
+  const tbody = $('reviewQueueBody');
+  if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">Loading Tier 1 review queue from Splunk...</td></tr>';
+  try {
+    const { json } = await apiGet('/api/review-queue');
+    if (!json.ok) {
+      const msg = esc(json.error || 'Failed to load review queue');
+      if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">${msg}</td></tr>`;
+      return;
+    }
+    state.reviewQueue = json.alerts || [];
+    renderReviewQueue();
+  } catch (e) {
+    if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Error loading review queue: ${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderReviewQueue() {
+  const tbody = $('reviewQueueBody');
+  const items = state.reviewQueue || [];
+  $('reviewCount').textContent = `${items.length} incident${items.length===1?'':'s'}`;
+  if (!items.length) { tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">No WF1-published incidents found in Splunk for the selected range.</td></tr>'; return; }
+  tbody.innerHTML = items.map(a => `
+    <tr class="row-click" data-alert-id="${esc(a.alert_id || a.incident_id)}">
+      <td><span class="link-btn">${esc(a.incident_id || a.alert_id)}</span></td>
+      <td>${esc(a.alert_name)}</td>
+      <td>${sevPill(a.severity)}</td>
+      <td>${esc(a.category)}</td>
+      <td>${esc(a.source_ip || '—')}</td>
+      <td>${esc(a.destination_ip || '—')}</td>
+      <td>${esc(fmtTime(a.detection_time))}</td>
+      <td>${a.wf2_intake_execution_id ? `<span class="status-pill pill-ok">Confirmed</span><div class="muted" style="font-size:11px">${esc((a.wf2_intake_execution_id||'').slice(0,8))}</div>` : '<span class="status-pill pill-warn">Not confirmed</span>'}</td>
+      <td>${statusPill(a.workflow_status || a.status)}</td>
+      <td><button class="btn btn-ghost btn-small open-alert" data-alert-id="${esc(a.alert_id || a.incident_id)}">Open</button></td>
+    </tr>`).join('');
+  tbody.querySelectorAll('[data-alert-id]').forEach(el => el.addEventListener('click', () => openAlert(el.dataset.alertId)));
 }
 
 /* Alerts */
@@ -896,8 +940,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
 
   const byId = (id) => $(id);
-  if (byId('refreshBtn')) byId('refreshBtn').addEventListener('click', async () => { await refreshStatus(); if (state.me?.configured) await loadAlerts(); toast('Refreshed.'); });
+  if (byId('refreshBtn')) byId('refreshBtn').addEventListener('click', async () => { await refreshStatus(); if (state.me?.configured) { await loadAlerts(); if (state.reviewQueue) await loadReviewQueue(); } toast('Refreshed.'); });
   if (byId('refreshAlertsBtn')) byId('refreshAlertsBtn').addEventListener('click', loadAlerts);
+  if (byId('refreshReviewBtn')) byId('refreshReviewBtn').addEventListener('click', loadReviewQueue);
   if (byId('goAlertsBtn')) byId('goAlertsBtn').addEventListener('click', () => showPage('alerts'));
   if (byId('globalSearch')) byId('globalSearch').addEventListener('input', (e)=>{ if($('alertsSearch')) $('alertsSearch').value=e.target.value; showPage('alerts'); applyAlertFilters(); });
   ['alertsSearch','filterSeverity','filterStatus','filterFrom','filterTo','sortBy'].forEach(id=>{ const el=$(id); if(el) el.addEventListener('input', applyAlertFilters); if(el) el.addEventListener('change', applyAlertFilters); });

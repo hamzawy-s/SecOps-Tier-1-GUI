@@ -274,30 +274,76 @@ def normalize_event(ev: Dict[str, Any], index_hint: int = 0) -> Dict[str, Any]:
         "fingerprint": str(fingerprint) if fingerprint else "",
         "raw_event": ev,
         "is_wf1_output": is_wf1_output,
+        "record_kind": "wf1_published_incident" if is_wf1_output else "detection_alert",
     }
 
 
-def get_alerts(cfg: dict, query: str = None, earliest: str = None, latest: str = "now", count: int = 200) -> Dict[str, Any]:
-    q = query or cfg.get("splunk_alert_query") or DEFAULT_ALERT_QUERY
-    earliest = earliest or cfg.get("splunk_time_earliest") or "-7d"
+def _configured_for_search(cfg: dict) -> bool:
+    if not cfg.get("splunk_server"):
+        return False
+    if cfg.get("splunk_auth_method") == "bearer":
+        return bool(cfg.get("splunk_token"))
+    return bool(cfg.get("splunk_username")) and bool(cfg.get("splunk_password") or cfg.get("splunk_token"))
+
+
+def get_alerts(cfg: dict, query: str = None, earliest: str = "-24h", latest: str = "now", max_count: int = 100) -> Dict[str, Any]:
+    """Raw detection alerts for dashboard (EXCLUDES WF1 published output to prevent ingestion loops/confusion)."""
+    if not _configured_for_search(cfg):
+        return {"ok": False, "error": "Splunk management API is not configured. Open Connections & Settings and provide Splunk credentials.", "alerts": []}
+    q = (query or cfg.get("splunk_alert_query") or DEFAULT_ALERT_QUERY).strip()
+    if "NOT source=\"shuffle:wf1\"" not in q and "NOT sourcetype=\"shuffle:soc:incident\"" not in q:
+        # keep default safety exclusion
+        if q.startswith("search "):
+            q = q.replace("search ", 'search NOT source="shuffle:wf1" NOT sourcetype="shuffle:soc:incident" ', 1)
+    res = run_oneshot_search(cfg, q, earliest=earliest, latest=latest, count=max_count)
+    if not res.get("ok"):
+        return {"ok": False, "error": res.get("error", "Splunk search failed"), "alerts": []}
+
+    alerts = []
+    for i, ev in enumerate(res.get("events", [])):
+        norm = normalize_event(ev, i)
+        if norm.get("is_wf1_output"):
+            # never display WF1's own published records as "new detections" (prevents loop/confusion)
+            continue
+        norm["record_kind"] = "detection_alert"
+        alerts.append(norm)
+    # de-dupe
+    seen = set(); deduped=[]
+    for a in alerts:
+        k = a.get("incident_id") or a.get("fingerprint") or a.get("alert_id")
+        if k in seen:
+            continue
+        seen.add(k); deduped.append(a)
+    deduped.sort(key=lambda x: str(x.get("detection_time") or ""), reverse=True)
+    return {"ok": True, "alerts": deduped, "count": len(deduped), "query_used": q}
+
+
+def get_review_queue_incidents(cfg: dict, earliest: str = "-7d", latest: str = "now", count: int = 200, incident_id: str = None) -> Dict[str, Any]:
+    """Tier 1 Review Queue source: WF1-published incidents from Splunk (source=shuffle:wf1, sourcetype=shuffle:soc:incident).
+    This is a SEPARATE data source from raw detections. No WF1-output mixing into detection alerts."""
+    if not _configured_for_search(cfg):
+        return {"ok": False, "error": "Splunk management API is not configured. Open Connections & Settings and provide Splunk credentials.", "alerts": []}
+    base_q = 'search index=main source="shuffle:wf1" sourcetype="shuffle:soc:incident"'
+    if incident_id:
+        safe = str(incident_id).replace('"', '').replace('\n', '').replace('\r', '')
+        base_q += f' "{safe}"'
+    q = base_q + f' | head {int(count)}'
     res = run_oneshot_search(cfg, q, earliest=earliest, latest=latest, count=count)
     if not res.get("ok"):
-        return res
+        return {"ok": False, "error": res.get("error", "Splunk search failed"), "alerts": []}
     alerts = []
-    seen = set()
     for i, ev in enumerate(res.get("events", [])):
-        a = normalize_event(ev, i)
-        # filter WF1 output to avoid ingestion loop / duplicate display as "detection"
-        if a.get("is_wf1_output"):
+        norm = normalize_event(ev, index_hint=i)
+        if not norm.get("is_wf1_output"):
             continue
-        # dedupe by incident_id/fingerprint/_cd
-        key = a.get("incident_id") or a.get("fingerprint") or a.get("alert_id")
-        if key in seen:
+        norm["status"] = "Published to Splunk (WF1)"
+        norm["record_kind"] = "wf1_published_incident"
+        alerts.append(norm)
+    seen = set(); deduped=[]
+    for a in alerts:
+        k = a.get("incident_id") or a.get("alert_id")
+        if k in seen:
             continue
-        seen.add(key)
-        alerts.append(a)
-    # sort by time desc (string sort ok for ISO; Splunk _time may vary)
-    def sort_key(x):
-        return str(x.get("detection_time") or "")
-    alerts.sort(key=sort_key, reverse=True)
-    return {"ok": True, "alerts": alerts, "count": len(alerts), "query_used": q}
+        seen.add(k); deduped.append(a)
+    deduped.sort(key=lambda a: a.get("detection_time") or "", reverse=True)
+    return {"ok": True, "alerts": deduped, "count": len(deduped), "query_used": q}

@@ -96,9 +96,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         data = path.read_bytes()
-        # allow caching for static assets except html
+        # avoid stale JS/CSS during active local development/patching
         headers = []
-        if not str(path).endswith(".html"):
+        if str(path).endswith(('.js', '.css')):
+            headers.append(("Cache-Control", "no-store"))
+        elif not str(path).endswith('.html'):
             headers.append(("Cache-Control", "public, max-age=120"))
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -225,13 +227,12 @@ class Handler(BaseHTTPRequestHandler):
             earliest = (qs.get("earliest") or [cfg.get("splunk_time_earliest","-7d")])[0]
             latest = (qs.get("latest") or ["now"])[0]
             q = (qs.get("q") or [None])[0]
-            res = splunk_int.get_alerts(cfg, query=q, earliest=earliest, latest=latest, count=200)
+            res = splunk_int.get_alerts(cfg, query=q, earliest=earliest, latest=latest, max_count=200)
             if not res.get("ok"):
                 res["alerts"] = res.get("alerts", [])
                 res["counts"] = {}
                 return self._send_json(200, res)
             alerts = res.get("alerts", [])
-            # enrich with local decision/workflow state
             enriched = []
             for a in alerts:
                 incident_id = a.get("incident_id") or a.get("alert_id")
@@ -241,7 +242,6 @@ class Handler(BaseHTTPRequestHandler):
                 a2["local_last_decision"] = last["decision"] if last else None
                 a2["local_last_analyst"] = last["analyst"] if last else None
                 a2["local_decision_time"] = last["created_at"] if last else None
-                # if we have local decision, reflect in status display (non-authoritative label)
                 if last:
                     mapd = {"ESCALATE": "Escalated (Tier 1 submitted)", "RESOLVE": "Resolved (Tier 1 submitted)", "NEEDS_INFO": "Needs Info (Tier 1 submitted)"}
                     a2["workflow_status"] = mapd.get(last["decision"], a2.get("status"))
@@ -250,6 +250,60 @@ class Handler(BaseHTTPRequestHandler):
                 enriched.append(a2)
             counts = compute_counts(enriched)
             return self._send_json(200, {"ok": True, "alerts": enriched, "counts": counts, "query_used": res.get("query_used")})
+
+        if path == "/api/review-queue":
+            cfg = load_config()
+            if not (cfg.get("splunk_username") or cfg.get("splunk_token")):
+                return self._send_json(200, {"ok": False, "error": "Splunk management API is not configured. Open Connections & Settings and provide Splunk credentials.", "alerts": [], "counts": {}})
+            earliest = (qs.get("earliest") or ["-7d"])[0]
+            latest = (qs.get("latest") or ["now"])[0]
+            incident_filter = (qs.get("incident_id") or [None])[0]
+            res = splunk_int.get_review_queue_incidents(cfg, earliest=earliest, latest=latest, count=200, incident_id=incident_filter)
+            if not res.get("ok"):
+                res["alerts"] = res.get("alerts", [])
+                res["counts"] = {}
+                return self._send_json(200, res)
+            alerts = res.get("alerts", [])
+            enriched = []
+            for a in alerts:
+                incident_id = a.get("incident_id") or a.get("alert_id")
+                decs = list_decisions(incident_id)
+                last = decs[0] if decs else None
+                corr = {"ok": False}
+                try:
+                    if cfg.get("shuffle_api_key"):
+                        corr = shuffle_int.find_executions_for_incident(cfg, incident_id)
+                except Exception:
+                    corr = {"ok": False}
+                # determine WF2 intake evidence
+                wf2_matches = (((corr.get("found") or {}).get("WF2") or {}).get("matches") or [])
+                wf2_intake = None
+                for ex in wf2_matches:
+                    labels = {r.get("label"): r.get("status") for r in (ex.get("results") or [])}
+                    if labels.get("receive_tier1_incident") == "SUCCESS" or labels.get("save_tier1_review_queue") == "SUCCESS":
+                        wf2_intake = ex
+                        break
+                a2 = dict(a)
+                a2["local_last_decision"] = last["decision"] if last else None
+                a2["local_last_analyst"] = last["analyst"] if last else None
+                a2["local_decision_time"] = last["created_at"] if last else None
+                a2["wf2_intake_execution_id"] = (wf2_intake or {}).get("execution_id")
+                a2["wf2_intake_status"] = (wf2_intake or {}).get("status")
+                a2["wf2_correlation_count"] = len(wf2_matches)
+                a2["workflow_correlation"] = corr
+                # confirmed status based on actual evidence
+                if last:
+                    mapd = {"ESCALATE": "Escalated (Tier 1 submitted)", "RESOLVE": "Resolved (Tier 1 submitted)", "NEEDS_INFO": "Needs Info (Tier 1 submitted)"}
+                    a2["workflow_status"] = mapd.get(last["decision"], "Tier 1 Decision Submitted")
+                elif wf2_intake:
+                    a2["workflow_status"] = "Pending Tier 1 Review (WF2 intake confirmed)"
+                else:
+                    a2["workflow_status"] = "Published to Splunk (WF1) - WF2 intake not confirmed"
+                enriched.append(a2)
+            # Keep only incidents that reached WF2 intake? show all WF1-published but mark clearly; prefer those with WF2 evidence.
+            counts = compute_counts(enriched)
+            counts["wf2_confirmed"] = sum(1 for a in enriched if a.get("wf2_intake_execution_id"))
+            return self._send_json(200, {"ok": True, "alerts": enriched, "counts": counts, "query_used": res.get("query_used"), "source": "splunk_wf1_published_incidents"})
 
         if path.startswith("/api/alerts/"):
             alert_id = path.split("/", 3)[3]
@@ -274,19 +328,24 @@ class Handler(BaseHTTPRequestHandler):
         if not (cfg.get("splunk_username") or cfg.get("splunk_token")):
             return self._send_json(200, {"ok": False, "error": "Splunk not configured"})
         # fetch recent alerts and find match; also try direct search by incident_id
-        res = splunk_int.get_alerts(cfg, query=cfg.get("splunk_alert_query"), earliest=cfg.get("splunk_time_earliest","-7d"), latest="now", count=300)
+        res = splunk_int.get_alerts(cfg, query=cfg.get("splunk_alert_query"), earliest=cfg.get("splunk_time_earliest","-7d"), latest="now", max_count=300)
         alert = None
         if res.get("ok"):
             for a in res.get("alerts", []):
                 if str(a.get("alert_id")) == str(alert_id) or str(a.get("incident_id")) == str(alert_id):
                     alert = a
                     break
-        # fallback: targeted search
+        # fallback: targeted search (raw detections)
         if not alert and alert_id:
             q = f'search (index=* (incident_id="{alert_id}" OR "{alert_id}")) NOT source="shuffle:wf1" NOT sourcetype="shuffle:soc:incident" | head 10'
-            r2 = splunk_int.get_alerts(cfg, query=q, earliest="-30d", latest="now", count=10)
+            r2 = splunk_int.get_alerts(cfg, query=q, earliest="-30d", latest="now", max_count=10)
             if r2.get("ok") and r2.get("alerts"):
                 alert = r2["alerts"][0]
+        # fallback 2: WF1-published Tier 1 review queue incidents (separate source)
+        if not alert and alert_id:
+            rq = splunk_int.get_review_queue_incidents(cfg, earliest="-30d", latest="now", count=10, incident_id=alert_id)
+            if rq.get("ok") and rq.get("alerts"):
+                alert = rq["alerts"][0]
         if not alert:
             return self._send_json(404, {"ok": False, "error": "Alert not found in Splunk results. It may be outside the configured time range."})
         incident_id = alert.get("incident_id") or alert.get("alert_id")
@@ -294,7 +353,22 @@ class Handler(BaseHTTPRequestHandler):
         alert["workflow_refs"] = list_workflow_refs(incident_id)
         # attach workflow correlation
         try:
-            alert["workflow_correlation"] = shuffle_int.find_executions_for_incident(cfg, incident_id)
+            corr = shuffle_int.find_executions_for_incident(cfg, incident_id)
+            alert["workflow_correlation"] = corr
+            # enrich review-queue status from confirmed WF2 intake evidence
+            if alert.get("record_kind") == "wf1_published_incident":
+                wf2_matches = (((corr.get("found") or {}).get("WF2") or {}).get("matches") or [])
+                wf2_intake = None
+                for ex in wf2_matches:
+                    labels = {r.get("label"): r.get("status") for r in (ex.get("results") or [])}
+                    if labels.get("receive_tier1_incident") == "SUCCESS" or labels.get("save_tier1_review_queue") == "SUCCESS":
+                        wf2_intake = ex
+                        break
+                if wf2_intake:
+                    alert["wf2_intake_execution_id"] = wf2_intake.get("execution_id")
+                    alert["workflow_status"] = "Pending Tier 1 Review (WF2 intake confirmed)"
+                else:
+                    alert["workflow_status"] = alert.get("workflow_status") or "Published to Splunk (WF1)"
         except Exception as e:
             alert["workflow_correlation"] = {"ok": False, "error": "Could not query Shuffle executions"}
         return self._send_json(200, {"ok": True, "alert": alert})

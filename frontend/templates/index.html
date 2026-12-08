@@ -26,6 +26,7 @@
       <nav class="nav" id="mainNav">
         <button class="nav-item active" data-page="overview"><span class="nav-ic">◫</span><span>Overview</span></button>
         <button class="nav-item" data-page="alerts"><span class="nav-ic">⚠</span><span>Alerts</span></button>
+        <button class="nav-item" data-page="review"><span class="nav-ic">▣</span><span>Tier 1 Review Queue</span></button>
         <button class="nav-item" data-page="investigations"><span class="nav-ic">⌕</span><span>My Investigations</span></button>
         <button class="nav-item" data-page="escalated"><span class="nav-ic">↗</span><span>Escalated Incidents</span></button>
         <button class="nav-item" data-page="history"><span class="nav-ic">◷</span><span>Incident History</span></button>
@@ -310,6 +311,30 @@
           </div>
         </section>
 
+        <!-- TIER 1 REVIEW QUEUE -->
+        <section id="page-review" class="page-section" style="display:none">
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <h4>Tier 1 Review Queue</h4>
+                <p class="muted">WF1-published incidents (source=shuffle:wf1, sourcetype=shuffle:soc:incident). Separate source from raw detection alerts; loop prevention preserved.</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <span class="muted" id="reviewCount">0 incidents</span>
+                <button class="btn btn-ghost" id="refreshReviewBtn">Refresh</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr>
+                  <th>Incident ID</th><th>Alert Name</th><th>Severity</th><th>Category</th><th>Source IP</th><th>Destination IP</th><th>Detection Time</th><th>WF2 Intake</th><th>Status</th><th></th>
+                </tr></thead>
+                <tbody id="reviewQueueBody"><tr><td colspan="10" class="empty-cell">Loading review queue...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <!-- INVESTIGATIONS -->
         <section id="page-investigations" class="page-section" style="display:none">
           <div class="glass card">
@@ -380,6 +405,6 @@
   </div>
 
   <div id="toastWrap" class="toast-wrap"></div>
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/app.js?v=20261208"></script>
 </body>
 </html>
