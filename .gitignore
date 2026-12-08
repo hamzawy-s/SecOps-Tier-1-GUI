@@ -1,0 +1,37 @@
+# Secrets / local runtime data (NEVER commit)
+.env
+.env.*
+!.env.example
+data/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.key
+.portal_secret
+config.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Backups/exports
+*.bak
+*.backup
+*.zip
