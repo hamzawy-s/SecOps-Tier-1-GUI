@@ -1,7 +1,11 @@
 # Installation Guide
 
 ## Linux (Ubuntu/Debian)
-1. Install Python 3.10+.
+1. Install Python 3.10+ and venv support:
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip
+```
 2. Clone/download the repo.
 3. Run:
 ```bash

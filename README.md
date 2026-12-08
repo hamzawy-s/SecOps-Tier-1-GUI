@@ -43,6 +43,7 @@ Or download a release ZIP from GitHub and extract it.
 
 ## Install (Ubuntu/Debian Linux)
 ```bash
+sudo apt update && sudo apt install -y python3 python3-venv python3-pip
 cd SecOps-Tier-1-GUI
 chmod +x install.sh run.sh stop.sh
 ./install.sh
