@@ -1,110 +1,359 @@
 # SecOps Tier 1 GUI
 
-A portable SOC Analyst web portal for Tier 1 incident management. It connects directly to **Splunk** (alert retrieval) and **Shuffle SOAR** (decision webhook + workflow tracking) over your local network.
+A web-based SOC Analyst Portal for Tier 1 investigations. SecOps Tier 1 GUI gives analysts one place to review security alerts from Splunk, investigate incident details, submit Tier 1 decisions to Shuffle SOAR, and track incident progress using available workflow evidence.
 
-This application runs on the analyst's workstation (default: `127.0.0.1:8000`). It does **not** depend on the developer machine, SSH to the Shuffle VM, OpenCode, or manual API commands.
+> **Screenshots:** Screenshots will be added later (no packaged screenshots are included in this repository yet).
 
-## What it does
-- First-launch setup wizard (local admin account + Splunk + Shuffle connections)
-- Secure local credential storage (encrypted config + local master key, per-installation)
-- Splunk alert retrieval (Management REST API, read-only search)
-- Alert investigation view (details, network evidence, raw JSON viewer)
-- Tier 1 decision submission to existing Shuffle WF2 decision webhook (`ESCALATE`, `RESOLVE`, `NEEDS_INFO`)
-- Workflow/execution tracking (WF1/WF2/WF3 correlation via Shuffle API)
-- Incident lifecycle timeline and local audit history
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-4A6E8A)
+![UI](https://img.shields.io/badge/Interface-Web%20Portal-5B9BDB)
+![Integration](https://img.shields.io/badge/Integrations-Splunk%20%7C%20Shuffle-294B70)
 
-## System requirements
-- Windows 10/11 or Ubuntu/Debian Linux
-- Python 3.10+ (3.11+ recommended)
-- Network access from analyst workstation to:
-  - Splunk Management API (default port 8089)
-  - Splunk HEC (optional, default 8088)
-  - Shuffle API (default 3001, `/api/v1`)
-- A modern browser (Chrome/Edge/Firefox)
+---
 
-## Security / data storage (important)
-- No credentials are stored in browser localStorage or frontend code.
-- Connection secrets are stored locally in an encrypted config file (Fernet when `cryptography` is available) under the OS user data directory.
-- A per-installation local master key is generated on first initialization.
-- Runtime data (config, DB, key, logs) is **not** committed to Git.
-- Default mode binds to `127.0.0.1` only (local workstation mode).
+## Overview
 
-Default local data directory:
-- Linux: `~/.local/share/secops-tier1-gui/`
-- Windows: `%APPDATA%\SecOpsTier1GUI\`
-- Override with `SOC_PORTAL_DATA_DIR` (optional)
+SecOps Tier 1 GUI is designed for a **Tier 1 SOC Analyst** workflow. It runs locally on the analyst workstation and communicates with Splunk and Shuffle over the network.
 
-## Download
+The portal integrates with:
+
+- **Splunk Enterprise** (Management API search for alerts/events; optional HEC connectivity check)
+- **Shuffle SOAR** (workflow discovery, execution correlation, and Tier 1 decision submission)
+- **WF1** – alert processing / normalization and publishing
+- **WF2** – Tier 1 incident intake and decision handling
+- **WF3** – Tier 2 escalation handling and tracking (when escalated)
+
+**Important workflow boundary:** the portal submits Tier 1 decisions to the **existing WF2 decision webhook**. It does **not** bypass WF2 and does **not** submit Tier 1 decisions directly to WF3.
+
+---
+
+## Key Features
+
+### A. Initial Setup Wizard (first launch)
+- Create a local portal administrator account (first-run admin setup).
+- Configure Splunk connection (server/port/protocol/auth, query/time range, TLS option).
+- Configure Shuffle connection (API base URL + Personal API key).
+- Enter server addresses and credentials manually through the web interface.
+- Test Splunk connection, test Shuffle connection, or test all connections.
+- Save configuration securely on the local workstation (server-side).
+
+### B. Dashboard (Overview)
+- Alert/incident overview cards and severity statistics.
+- Pending review / escalated / resolved counters (based on loaded portal data and local decisions).
+- Recent alerts table with quick access to incident details.
+- Connection/status indicators for Splunk and Shuffle.
+
+### C. Alerts (raw Splunk detections)
+This section displays **raw security detection events retrieved from Splunk** (Management API search).
+
+Includes:
+- Alert search and filtering (severity, status, date range).
+- Sorting and pagination.
+- Alert detail view with extracted fields and raw event JSON.
+
+> The raw-alert query excludes WF1-published incident records (`source=shuffle:wf1` / `sourcetype=shuffle:soc:incident`) to avoid confusing detection alerts with published SOC incidents.
+
+### D. Tier 1 Review Queue (WF1-published incidents)
+This section displays incidents published by **WF1 to Splunk** and correlated with **WF2 intake evidence**.
+
+- Separate from raw detection alerts to prevent duplicate ingestion and ingestion loops.
+- Shows key incident fields (incident ID, alert name, severity, category, source/destination IP, detection time, status).
+- Shows WF2 intake confirmation when matching WF2 execution evidence is found.
+- An incident is marked **"Pending Tier 1 Review (WF2 intake confirmed)"** only when corresponding WF2 intake evidence is confirmed (e.g., intake/review-queue node evidence in the WF2 execution results).
+
+### E. Incident Investigation (Alert Details)
+Analysts can inspect:
+- Incident ID / Alert ID
+- Alert name, severity, category, status
+- Source IP / Destination IP / ports / protocol
+- Hostname / username (when present in the event)
+- Detection rule and detection time (plus first/last seen when available)
+- Raw Splunk event and extracted fields
+- Workflow/incident timeline and local decision history
+- Tier 2 visibility section (based on available local + Shuffle correlation evidence)
+
+### F. Tier 1 Analyst Decisions
+The incident detail page supports three Tier 1 decisions:
+
+| Decision | What it does |
+|---|---|
+| **ESCALATE** | Sends the Tier 1 investigation decision to the existing **WF2 decision webhook** for Tier 2 escalation handling. |
+| **RESOLVE** | Submits a Tier 1 resolution decision through **WF2**. |
+| **NEEDS_INFO** | Submits a "needs more information" decision through **WF2** (incident remains pending for follow-up). |
+
+Decision form fields:
+- **Analyst Name** (required)
+- **Investigation Notes** (required)
+
+On successful submission, the portal records the response and shows a **Shuffle execution reference** (execution ID) when returned by the webhook response.
+
+### G. Incident Lifecycle Tracking
+The portal displays a timeline based on available local records and Shuffle execution evidence.
+
+```mermaid
+flowchart LR
+    A[Splunk Detection] --> B[WF1 Processing]
+    B --> C[Splunk Publishing]
+    C --> D[WF2 Incident Intake]
+    D --> E[Tier 1 Review]
+    E --> F[Tier 1 Decision]
+    F --> G[WF3 Tier 2 Handling<br/>when escalated]
+```
+
+The UI shows **confirmed workflow states** where evidence is available (for example, WF2 intake/execution results or local decision submission records). If evidence is not found, the portal shows a pending/unknown state rather than guessing.
+
+### H. Settings and Local Audit History
+- Update Splunk and Shuffle connection settings from the portal.
+- Test connections from the settings page.
+- Save local portal access settings (admin username/password change).
+- View local decision/audit records stored by the portal (local decision history and tracked workflow references).
+
+---
+
+## Getting Started as a Tier 1 Analyst
+
+1. **Launch the application** (see Installation below).
+2. **Create the local portal administrator** on first launch.
+3. Open the **Connections & Settings / setup wizard**.
+4. Enter the **Splunk server address** and **Splunk Management API** credentials (or bearer token, if used).
+5. Enter the **Shuffle API address** (base URL) and **Personal API Key**.
+6. **Test** Splunk and Shuffle connections (individually or together).
+7. **Save configuration**.
+8. Open the **Overview** dashboard.
+9. Navigate to **Tier 1 Review Queue**.
+10. Open an incident to investigate.
+11. Review alert evidence (fields, raw event, timeline, network details).
+12. Enter your **Analyst Name** and **Investigation Notes**.
+13. Select **ESCALATE**, **RESOLVE**, or **NEEDS_INFO**.
+14. Confirm the decision.
+15. Review the returned **execution reference** and follow the incident lifecycle/timeline.
+
+---
+
+## Installation
+
+### Requirements
+- Python **3.10+** (recommended)
+- Network access from the analyst workstation to the Splunk and Shuffle servers
+- Valid Splunk and Shuffle credentials/API key (entered in the app UI)
+
+### Linux (Ubuntu/Debian)
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip
+```
+
 ```bash
 git clone https://github.com/hamzawy-s/SecOps-Tier-1-GUI.git
 cd SecOps-Tier-1-GUI
-```
-Or download a release ZIP from GitHub and extract it.
-
-## Install (Ubuntu/Debian Linux)
-```bash
-sudo apt update && sudo apt install -y python3 python3-venv python3-pip
-cd SecOps-Tier-1-GUI
 chmod +x install.sh run.sh stop.sh
 ./install.sh
-```
-
-## Run (Linux)
-```bash
 ./run.sh
 ```
-Then open: http://127.0.0.1:8000
 
-## Install (Windows 10/11 PowerShell)
+Open the application:
+
+```text
+http://127.0.0.1:8000
+```
+
+Stop the app:
+
+```bash
+./stop.sh
+```
+
+### Windows (PowerShell)
+
 ```powershell
+git clone https://github.com/hamzawy-s/SecOps-Tier-1-GUI.git
 cd SecOps-Tier-1-GUI
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\setup.ps1
-```
-
-## Run (Windows)
-```powershell
 .\run.ps1
 ```
-Then open: http://127.0.0.1:8000
 
-## First launch (required)
-1. Open the app in your browser.
-2. Create the **local portal administrator** account (username + strong password).
-3. Enter **Splunk** connection details (server, port 8089, protocol, auth method, credentials). HEC settings are optional.
-4. Enter **Shuffle** connection details (server, API base URL, Personal API Key).
-5. Click **Test Splunk Connection** and **Test Shuffle Connection** (or **Test All**).
-6. When both required tests pass, click **Save Configuration & Open Dashboard**.
+Open the application:
 
-## Splunk configuration notes
-- The app uses Splunk **Management REST API** (default `https://SPLUNK_HOST:8089`) for searches/alerts.
-- **HEC token is not the same as Splunk search credentials**. Provide Splunk username/password or a Splunk bearer token with search permissions.
-- HEC endpoint/token are optional and used only for HEC health checks (no HEC events are sent during normal connection tests).
-- If using self-signed certs in a lab, you may disable TLS verification in the setup wizard (or provide a CA cert path).
-
-## Shuffle configuration notes
-- Provide the Shuffle API base URL (example: `http://SHUFFLE_HOST:3001/api/v1`) and a Personal API Key.
-- The app discovers workflows via `GET /workflows` and uses the existing WF2 decision webhook. It does **not** modify workflows.
-
-## Troubleshooting
-- **Cannot connect to Splunk/Shuffle**: verify IP/port, firewall rules, and that the analyst workstation can reach the servers on the LAN.
-- **Splunk Authentication Failed**: confirm management API credentials and permissions (search capability). HEC token will not work for search.
-- **Shuffle Authentication Failed**: verify Personal API Key and base URL (`/api/v1`).
-- **TLS/SSL error**: enable self-signed option for lab or configure a trusted CA certificate.
-- **Port already in use**: stop the previous instance (`./stop.sh` / `./stop.ps1`) or set `PORTAL_PORT`.
-
-## Update
-1. Stop the app.
-2. Backup your local data directory (config/db/key).
-3. `git pull` (or download new release).
-4. Re-run installer (`./install.sh` or `.\setup.ps1`).
-5. Start the app. Existing local config/DB are preserved (not stored in repo).
-
-## Development / local checks
-```bash
-python3 -m py_compile backend/main.py backend/security.py backend/database/database.py backend/integrations/splunk.py backend/integrations/shuffle.py
-python3 -m pytest -q   # if pytest installed
+```text
+http://127.0.0.1:8000
 ```
 
-## Repository safety
-Before publishing, ensure no secrets/runtime data are committed. `.gitignore` excludes `data/`, `.env`, keys, DBs, logs, and venvs.
+Stop the app:
+
+```powershell
+.\stop.ps1
+```
+
+### Notes
+- `install.sh` / `setup.ps1` create a local `.venv`, install dependencies from `requirements.txt`, and initialize the local data directory/database.
+- `run.sh` / `run.ps1` start the local web server (default `127.0.0.1:8000`).
+- The default bind is local-only. If you explicitly set `PORTAL_HOST` to a non-localhost address, the server starts in LAN-hosting mode (see Security).
+
+---
+
+## Splunk and Shuffle Configuration
+
+All connection details are entered through the application interface (setup wizard / Connections & Settings). **Do not hardcode credentials in source files.**
+
+### Splunk (Management API) – required for alert retrieval
+- **Default port:** `8089`
+- **Used for:** searching/retrieving alerts and event details
+- **Authentication:** username/password (basic) or bearer token (as supported by the portal)
+- **TLS:** HTTPS by default; self-signed TLS can be allowed in the settings (lab use)
+
+### Splunk HEC – optional for portal operation
+- **Default port:** `8088`
+- **Used for:** optional HEC connectivity test in the portal
+- **Important:** HEC token is **not** the same as Splunk Management API credentials
+- The **HEC token alone cannot authenticate Splunk searches** (the portal uses the Management API for searches)
+
+### Shuffle SOAR – required for decision submission and workflow tracking
+- **Default port:** `3001`
+- **API base path:** `/api/v1` (example format: `http://<shuffle-host>:3001/api/v1`)
+- **Authentication:** Shuffle **Personal API Key** (Bearer token)
+
+### Configuration fields (portal UI)
+The portal stores connection settings locally (server-side) and masks secret values in the UI. Typical fields include:
+- Splunk server, port, scheme, auth method, username/password or token
+- Splunk search query and earliest time range
+- Optional Splunk HEC URL/token
+- Shuffle base URL and API key
+- Local portal admin username/password (local access only)
+
+---
+
+## Architecture
+
+### Portal integration (runtime view)
+
+```mermaid
+flowchart TB
+    SE[Splunk Enterprise] <-->|Management API search / events| P[SecOps Tier 1 GUI<br/>SOC Analyst Portal]
+    P -->|Tier 1 decision webhook<br/>(existing WF2 webhook)| WF2[Shuffle WF2]
+    WF2 -->|Escalation path / workflow handoff| WF3[Shuffle WF3]
+```
+
+### Detection-to-review relationship (WF1 / WF2)
+
+```mermaid
+flowchart LR
+    SD[Splunk Detection] --> WF1[WF1]
+    WF1 -->|Publish incident/event| HEC[Splunk HEC / Splunk Index]
+    WF1 -->|Incident intake| WF2I[WF2 Incident Intake]
+    HEC --> P[SecOps Tier 1 GUI]
+    P -->|Tier 1 decision| WF2D[WF2 Decision Webhook]
+    WF2D --> WF3[WF3 when escalated]
+```
+
+**Design note:** the portal reads Splunk data for analyst review and submits decisions to WF2. It does not bypass WF2 and does not call WF3 directly for Tier 1 decision submission.
+
+---
+
+## Security
+
+The following controls are implemented in the current source code (see also `SECURITY.md`):
+
+- **Server-side secrets handling:** Splunk credentials, HEC token, and Shuffle API key are stored in local server-side configuration, not in frontend code.
+- **No secret echo to frontend:** API responses return masked secret status (e.g., set/not set), not secret values.
+- **No browser localStorage for credentials:** credentials are not stored in browser localStorage.
+- **Protected local config:** sensitive config values are encrypted at rest (Fernet when available via `cryptography`, with a local key file in the app data directory).
+- **Local portal-owned data:** a local SQLite database stores portal audit/decision/workflow reference records.
+- **Session authentication:** login session cookie (`HttpOnly`, `SameSite=Lax`).
+- **CSRF protection:** state-changing API requests require `X-Requested-With: XMLHttpRequest`.
+- **Decision idempotency:** decision submissions use an idempotency key and are deduplicated server-side.
+- **Secret redaction in logs:** known secret values are redacted from request log messages.
+- **Localhost default bind:** default run mode binds to `127.0.0.1` (local workstation mode). This is **not** a hardened shared-network deployment mode.
+
+> If you expose the app beyond localhost (`PORTAL_HOST` / LAN hosting), you are responsible for network controls (firewall/VPN/trusted LAN) and deployment hardening.
+
+---
+
+## Project Structure
+
+```text
+SecOps-Tier-1-GUI/
+├── backend/
+│   ├── main.py                  # HTTP server, routes, API handlers, page serving
+│   ├── security.py              # local config, secret handling, sessions, password hashing
+│   ├── database/
+│   │   └── database.py          # local SQLite storage (decisions, workflow refs, audit)
+│   └── integrations/
+│       ├── splunk.py            # Splunk Management API search/test and normalization
+│       └── shuffle.py           # Shuffle API discovery, decision webhook, execution lookup
+├── frontend/
+│   ├── templates/               # HTML pages (login, main app, settings)
+│   └── static/                  # JS/CSS assets
+├── tests/                       # smoke/security tests
+├── docs/                        # documentation assets (e.g. release checklist)
+├── install.sh / run.sh / stop.sh
+├── setup.ps1 / run.ps1 / stop.ps1
+├── README.md / INSTALL.md / SECURITY.md
+└── requirements.txt
+```
+
+### Key file responsibilities
+- `backend/main.py`: serves the web UI and implements API endpoints (auth, setup, config, alerts, review queue, timeline, decision submission).
+- `backend/integrations/splunk.py`: connects to Splunk Management API, runs searches, normalizes events, and provides the separate WF1-published review-queue query.
+- `backend/integrations/shuffle.py`: verifies Shuffle connectivity/workflows, submits Tier 1 decisions to the WF2 decision webhook, and reads execution evidence.
+- `backend/security.py`: manages local data paths, config persistence, secret masking/encryption-at-rest handling, sessions, and password hashing.
+- `backend/database/database.py`: creates/uses the local SQLite database for audit log, decision records, and workflow references.
+- `frontend/templates/` and `frontend/static/`: portal UI (dashboard, alerts, review queue, investigation view, settings, login/setup).
+- `tests/`: basic smoke and security-focused tests.
+
+---
+
+## Troubleshooting
+
+### Splunk shows "Connection Failed" or "Authentication Failed"
+- Confirm the Splunk **Management API** address/port (`8089` by default) and credentials.
+- Use a Splunk account with permission to run the configured searches.
+- If using HTTPS with a self-signed certificate in a lab, set TLS verification appropriately in the portal settings.
+
+### No alerts appear
+- Confirm the configured Splunk query and time range.
+- Verify the target index/sourcetype/fields exist in your Splunk environment.
+- Remember: **raw Alerts** exclude WF1-published incident records by design.
+
+### Tier 1 Review Queue is empty
+- Confirm WF1 has published incidents to Splunk (`source=shuffle:wf1`, `sourcetype=shuffle:soc:incident`).
+- Confirm Shuffle connectivity and that WF2 executions are available for correlation.
+- The queue marks incidents as pending Tier 1 review only when WF2 intake evidence is confirmed.
+
+### Decision submission fails
+- Check Shuffle API URL and API key in Connections & Settings.
+- Confirm WF2 is reachable and the WF2 decision webhook is available.
+- Review the error message shown in the portal and the local portal logs/output.
+
+### UI looks outdated after an update
+- Hard refresh the browser (`Ctrl+Shift+R`).
+- Restart the local portal process (`./stop.sh` / `./run.sh` or `.\stop.ps1` / `.\run.ps1`).
+
+---
+
+## Known Limitations
+
+- Splunk alert retrieval requires valid **Splunk Management API** credentials and search permissions.
+- **Splunk HEC authentication** and **Splunk Search/Management API authentication** are separate; an HEC token alone is not sufficient for searches.
+- The default alert query may need tuning for the indexes, sourcetypes, and field names used in your Splunk deployment.
+- Workflow tracking depends on available **Shuffle execution evidence** and the configured time/history window.
+- Full Tier 2 progression depends on a successful analyst escalation and successful WF3 execution.
+- The repository includes Linux/Windows install scripts, but this README does **not** claim cross-device or Windows end-to-end installation has been validated in this environment unless separately tested.
+- No LICENSE file is currently included in this repository (no license grant is documented here).
+
+---
+
+## Documentation and References
+
+- Installation guide: [`INSTALL.md`](./INSTALL.md)
+- Security notes: [`SECURITY.md`](./SECURITY.md)
+- Release checklist (internal): [`docs/RELEASE_CHECKLIST.md`](./docs/RELEASE_CHECKLIST.md)
+
+Repository: <https://github.com/hamzawy-s/SecOps-Tier-1-GUI>
+
+---
+
+## License
+
+No `LICENSE` file is currently present in this repository. Add a license file if you intend to define reuse/distribution terms.
