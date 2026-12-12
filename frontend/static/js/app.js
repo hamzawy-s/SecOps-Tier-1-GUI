@@ -11,6 +11,10 @@ const state = {
   splunkTestOk: false,
   shuffleTestOk: false,
   pendingDecision: null,
+  t2Cases: [],
+  t2Filtered: [],
+  selectedT2Case: null,
+  pendingT2Decision: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -92,8 +96,45 @@ function setPill(el, status) {
   el.className = 'status-pill ' + (status === 'Connected' ? 'pill-ok' : status === 'Authentication Failed' || status === 'Connection Failed' ? 'pill-danger' : status === 'Not Configured' ? 'pill-muted' : 'pill-warn');
 }
 
-/* Navigation */
+/* Navigation / RBAC */
+function roleAllowed(role, page) {
+  const t1 = new Set(['overview','alerts','alert-detail','investigations','escalated','history','review']);
+  const t2 = new Set(['tier2-overview','tier2-cases','tier2-case-detail','tier2-my']);
+  const admin = new Set(['overview','alerts','alert-detail','investigations','escalated','history','review','tier2-overview','tier2-cases','tier2-case-detail','tier2-my','admin-users','settings']);
+  if (role === 'ADMIN') return admin.has(page);
+  if (role === 'TIER2_ANALYST') return t2.has(page);
+  return t1.has(page); // TIER1_ANALYST default
+}
+function defaultPageForRole(role) {
+  if (role === 'TIER2_ANALYST') return 'tier2-overview';
+  return 'overview';
+}
+function applyRoleNav() {
+  const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+  qsa('.nav-item[data-role]').forEach(btn => {
+    const r = btn.dataset.role;
+    let show = false;
+    if (role === 'ADMIN') show = true;
+    else if (role === 'TIER2_ANALYST') show = (r === 'tier2');
+    else show = (r === 'tier1'); // tier1 only; admin-only/settings hidden
+    // admin also sees tier1+tier2+admin nav items
+    btn.style.display = show ? '' : 'none';
+  });
+  qsa('.nav-sep[data-role]').forEach(sep => {
+    const r = sep.dataset.role;
+    let show = false;
+    if (role === 'ADMIN') show = true;
+    else if (role === 'TIER2_ANALYST') show = (r === 'tier2');
+    else show = false;
+    sep.style.display = show ? '' : 'none';
+  });
+  const who = $('whoami');
+  if (who) who.textContent = state.me ? `${state.me.user || 'analyst'} (${state.me.role || ''})` : 'analyst';
+}
+
 function showPage(page) {
+  const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+  if (!roleAllowed(role, page)) { toast('Access denied for your role.', 'err'); page = defaultPageForRole(role); }
   qsa('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
   qsa('.page-section').forEach(s => s.style.display = 'none');
   const map = {
@@ -104,20 +145,31 @@ function showPage(page) {
     escalated: 'page-escalated',
     history: 'page-history',
     settings: 'page-settings',
+    'tier2-overview': 'page-tier2-overview',
+    'tier2-cases': 'page-tier2-cases',
+    'tier2-case-detail': 'page-tier2-case-detail',
+    'tier2-my': 'page-tier2-my',
+    'admin-users': 'page-admin-users',
   };
-  const id = map[page] || 'page-overview';
+  const id = map[page] || map[defaultPageForRole(role)] || 'page-overview';
   const el = $(id);
   if (el) el.style.display = 'flex';
   $('pageTitle').textContent = ({
-    overview:'Overview', alerts:'Alerts', review:'Tier 1 Review Queue', investigations:'My Investigations', escalated:'Escalated Incidents', history:'Incident History', settings:'Connections & Settings'
+    overview:'Overview', alerts:'Alerts', review:'Tier 1 Review Queue', investigations:'My Investigations', escalated:'Escalated Incidents', history:'Incident History', settings:'Connections & Settings',
+    'tier2-overview':'Tier 2 Dashboard', 'tier2-cases':'Tier 2 Case Queue', 'tier2-case-detail':'Tier 2 Case Detail', 'tier2-my':'My Tier 2 Cases', 'admin-users':'User Accounts'
   })[page] || 'Overview';
-  $('pageEyebrow').textContent = page === 'settings' ? 'Administration' : 'Security Operations';
+  $('pageEyebrow').textContent = page.startsWith('tier2') ? 'Tier 2 Investigation' : (page === 'settings' || page === 'admin-users' ? 'Administration' : 'Security Operations');
+  state.currentPage = page;
   if (page === 'settings') mountSettings();
   if (page === 'alerts') renderAlertsTable();
   if (page === 'review') loadReviewQueue();
   if (page === 'investigations') renderInvestigations();
   if (page === 'escalated') renderEscalated();
   if (page === 'history') renderHistory();
+  if (page === 'tier2-overview') { loadTier2Cases(); }
+  if (page === 'tier2-cases') { renderTier2CasesTable(); if (!state.t2Cases.length) loadTier2Cases(); }
+  if (page === 'tier2-my') { renderMyTier2Cases(); }
+  if (page === 'admin-users') { loadUsers(); }
   window.location.hash = '#' + page;
 }
 
@@ -126,6 +178,12 @@ function showAlertDetailView() {
   $('page-alert-detail').style.display = 'flex';
   $('pageTitle').textContent = 'Alert Investigation';
   $('pageEyebrow').textContent = 'Tier 1 Analysis';
+}
+function showTier2CaseDetailView() {
+  qsa('.page-section').forEach(s => s.style.display = 'none');
+  $('page-tier2-case-detail').style.display = 'flex';
+  $('pageTitle').textContent = 'Tier 2 Case Investigation';
+  $('pageEyebrow').textContent = 'Tier 2 Analysis';
 }
 
 /* Config / Setup */
@@ -314,7 +372,15 @@ async function saveConfig(fromSettings=false) {
 
 async function refreshStatus() {
   try {
-    const { json } = await apiGet('/api/connections/status');
+    const res = await fetch('/api/connections/status', { headers: { 'Accept': 'application/json' }});
+    if (res.status === 401) { window.location.reload(); return; }
+    if (!res.ok) {
+      // Non-admin roles cannot see connection status; keep neutral UI.
+      const ep = $('envPillText');
+      if (ep) ep.textContent = 'Signed in';
+      return;
+    }
+    const json = await res.json().catch(()=> ({}));
     if (json && json.ok) {
       state.config = (json.status && json.status.config) || state.config;
       const spl = (json.status && json.status.splunk && json.status.splunk.status) || (state.config && state.config.configured ? 'Unknown' : 'Not Configured');
@@ -323,10 +389,10 @@ async function refreshStatus() {
       setConnBadge('badgeShuffle', shf);
       const ep = $('envPillText');
       if (ep) {
-        const ok = (spl==='Connected' && shf==='Connected');
-        ep.textContent = ok ? 'Connected to Splunk & Shuffle' : 'Setup required / check connections';
+        const ok2 = (spl==='Connected' && shf==='Connected');
+        ep.textContent = ok2 ? 'Connected to Splunk & Shuffle' : 'Setup required / check connections';
         const dot = document.querySelector('#envPill .dot');
-        if (dot) dot.className = 'dot ' + (ok ? 'dot-ok' : 'dot-warn');
+        if (dot) dot.className = 'dot ' + (ok2 ? 'dot-ok' : 'dot-warn');
       }
     }
   } catch (e) { /* ignore */ }
@@ -338,32 +404,357 @@ async function init() {
     state.me = me.json;
     const u = $('userName'); if (u) u.textContent = (state.me && state.me.user) || 'Analyst';
     const av = document.querySelector('.user-avatar'); if (av) av.textContent = ((state.me && state.me.user) || 'A')[0].toUpperCase();
+    if (state.me && state.me.authenticated === false) { window.location.href = '/'; return; }
+    applyRoleNav();
     await refreshStatus();
     const configured = !!(state.me && state.me.configured);
-    // Backward-compatible: older backend doesn't return admin_initialized
     const adminInitialized = ('admin_initialized' in (state.me || {})) ? !!state.me.admin_initialized : true;
-    if (state.me && state.me.authenticated === false) { window.location.href = '/'; return; }
     if (adminInitialized === false) { window.location.href = '/'; return; }
     fillSetupForm();
+    const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+
     if (!configured) {
-      $('setupWizard').style.display = 'flex';
-      qsa('.page-section').forEach(s => { if (s.id !== 'setupWizard') s.style.display = 'none'; });
-      $('pageTitle').textContent = 'Connection Setup';
-      $('pageEyebrow').textContent = 'First-time setup';
-      $('setupMessage').textContent = 'Enter your Splunk and Shuffle connection details, test both connections, then save.';
-    } else {
-      $('setupWizard').style.display = 'none';
-      const hash = (location.hash||'').replace('#','');
-      showPage(hash || 'overview');
-      await loadAlerts();
+      if (role === 'ADMIN') {
+        $('setupWizard').style.display = 'flex';
+        qsa('.page-section').forEach(s => { if (s.id !== 'setupWizard') s.style.display = 'none'; });
+        $('pageTitle').textContent = 'Connection Setup';
+        $('pageEyebrow').textContent = 'First-time setup';
+        $('setupMessage').textContent = 'Enter your Splunk and Shuffle connection details, test both connections, then save.';
+      } else {
+        $('pageTitle').textContent = 'Awaiting Setup';
+        toast('Portal is not configured yet. Ask an administrator to complete setup.', 'warn');
+      }
+      return;
     }
+
+    $('setupWizard').style.display = 'none';
+    const hash = (location.hash||'').replace('#','');
+    const start = (hash && roleAllowed(role, hash)) ? hash : defaultPageForRole(role);
+
+    if (role === 'TIER2_ANALYST') {
+      showPage(start || 'tier2-overview');
+      await loadTier2Cases();
+      return;
+    }
+
+    // TIER1 or ADMIN
+    showPage(start || 'overview');
+    await loadAlerts();
+    if (role === 'ADMIN') { loadTier2Cases().catch(()=>{}); }
   } catch (e) {
     console.error(e);
   }
 }
 
-/* Review Queue (WF1-published incidents, separate from raw detections) */
+/* =========================
+   Tier 2 (WF3 cases) - read-only from WF3 execution evidence
+   ========================= */
+function t2StatusPill(status) {
+  const s = String(status||'').toUpperCase();
+  let cls = 'pill-muted';
+  if (s === 'TIER2_RESOLVED') cls = 'pill-ok';
+  else if (s === 'TIER2_ACTION_REQUIRED') cls = 'pill-warn';
+  else if (s === 'TIER2_PENDING_INFO') cls = 'pill-info';
+  else if (s === 'UNDER_TIER2_REVIEW' || s === 'PENDING_REVIEW') cls = 'pill-info';
+  return `<span class="status-pill ${cls}">${esc(s || 'UNKNOWN')}</span>`;
+}
+
+function normalizeT2Case(c) {
+  const out = Object.assign({}, c || {});
+  const t1 = (out.tier1_review && typeof out.tier1_review === 'object') ? out.tier1_review : {};
+  const nested = (t1.tier1_review && typeof t1.tier1_review === 'object') ? t1.tier1_review : {};
+  const pick = (...keys) => {
+    for (const src of [out, t1, nested]) {
+      if (src && typeof src === 'object') {
+        for (const k of keys) { const v = src[k]; if (v !== undefined && v !== null && v !== '') return v; }
+      }
+    }
+    return null;
+  };
+  out.incident_id = pick('incident_id') || out.incident_id;
+  out.alert_name = pick('alert_name') || out.alert_name;
+  out.severity = pick('severity') || out.severity;
+  out.source = pick('source') || out.source || 'Splunk/WF3';
+  out.tier1_decision = pick('tier1_decision','decision');
+  out.tier1_analyst = pick('tier1_analyst','analyst');
+  out.tier1_notes = pick('tier1_notes','notes');
+  out.tier1_reviewed_at = pick('tier1_reviewed_at','reviewed_at');
+  out.tier2_status = (pick('status','tier2_status') || 'UNDER_TIER2_REVIEW');
+  out.tier2_received_at = pick('tier2_received_at','received_at','_started_at');
+  return out;
+}
+
+async function loadTier2Cases() {
+  const tbody = $('t2RecentBody');
+  if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">Loading Tier 2 cases from WF3 execution evidence...</td></tr>';
+  try {
+    const { json } = await apiGet('/api/tier2/cases');
+    if (!json.ok) {
+      const msg = esc(json.error || 'Failed to load Tier 2 cases');
+      if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">${msg}</td></tr>`;
+      const b2 = $('t2CasesBody'); if (b2) b2.innerHTML = `<tr><td colspan="9" class="empty-cell">${msg}</td></tr>`;
+      return;
+    }
+    state.t2Cases = (json.cases || []).map(normalizeT2Case);
+    renderTier2Dashboard(json.counts || {});
+    renderTier2CasesTable();
+    renderMyTier2Cases();
+  } catch (e) {
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">Error loading Tier 2 cases: ${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderTier2Dashboard(counts) {
+  const c = counts || {};
+  if ($('t2StatTotal')) $('t2StatTotal').textContent = c.total ?? state.t2Cases.length ?? '0';
+  if ($('t2StatPending')) $('t2StatPending').textContent = c.pending ?? '0';
+  if ($('t2StatResolved')) $('t2StatResolved').textContent = c.resolved ?? '0';
+  if ($('t2StatEscalated')) $('t2StatEscalated').textContent = c.escalated ?? '0';
+  if ($('t2StatNeedsInfo')) $('t2StatNeedsInfo').textContent = c.needs_info ?? '0';
+  const tbody = $('t2RecentBody');
+  if (!tbody) return;
+  const items = [...state.t2Cases].sort((a,b)=>t2SortWeight(a)-t2SortWeight(b)).slice(0,10);
+  if (!items.length) { tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">No Tier 2 cases found.</td></tr>'; return; }
+  tbody.innerHTML = items.map(t2RowHtml).join('');
+  tbody.querySelectorAll('[data-t2-id]').forEach(el => el.addEventListener('click', () => openTier2Case(el.dataset.t2Id)));
+}
+
+function t2SortWeight(c) {
+  const s = String(c.tier2_status||'').toUpperCase();
+  return (s === 'UNDER_TIER2_REVIEW' || s === 'PENDING_REVIEW') ? 0 : 1;
+}
+function t2RowHtml(c) {
+  return `
+    <tr class="row-click" data-t2-id="${esc(c.incident_id)}">
+      <td><span class="link-btn">${esc(c.incident_id||'—')}</span></td>
+      <td>${esc(c.alert_name||'—')}</td>
+      <td>${sevPill(c.severity||'unknown')}</td>
+      <td>${esc(c.source||'—')}</td>
+      <td>${esc(c.tier1_decision||'—')}</td>
+      <td>${esc(c.tier1_analyst||'—')}</td>
+      <td>${esc(fmtTime(c.tier2_received_at))}</td>
+      <td>${t2StatusPill(c.tier2_status)}</td>
+      <td><button class="btn btn-ghost btn-small" data-t2-id="${esc(c.incident_id)}">Open</button></td>
+    </tr>`;
+}
+
+function renderTier2CasesTable() {
+  const tbody = $('t2CasesBody');
+  if (!tbody) return;
+  const q = ($('t2Search')?.value || '').trim().toLowerCase();
+  const st = ($('t2FilterStatus')?.value || '').trim().toUpperCase();
+  const sev = ($('t2FilterSeverity')?.value || '').trim().toLowerCase();
+  let items = [...state.t2Cases];
+  if (q) items = items.filter(c => String(c.incident_id||'').toLowerCase().includes(q));
+  if (st) items = items.filter(c => String(c.tier2_status||'').toUpperCase() === st);
+  if (sev) items = items.filter(c => String(c.severity||'').toLowerCase() === sev);
+  items.sort((a,b)=> (t2SortWeight(a)-t2SortWeight(b)) || String(b.tier2_received_at||'').localeCompare(String(a.tier2_received_at||'')));
+  state.t2Filtered = items;
+  if (!items.length) { tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">No Tier 2 cases match the current filters.</td></tr>'; $('t2CasesCount').textContent='0 cases'; return; }
+  tbody.innerHTML = items.map(t2RowHtml).join('');
+  tbody.querySelectorAll('[data-t2-id]').forEach(el => el.addEventListener('click', () => openTier2Case(el.dataset.t2Id)));
+  $('t2CasesCount').textContent = `${items.length} case${items.length===1?'':'s'}`;
+}
+
+async function openTier2Case(incidentId) {
+  showTier2CaseDetailView();
+  $('t2DetailTimeline')?.remove?.(); // no-op if absent
+  $('t2DetailRaw').textContent = 'Loading...';
+  $('t2DetailExtracted').textContent = 'Loading...';
+  try {
+    const { ok, json } = await apiGet(`/api/tier2/cases/${encodeURIComponent(incidentId)}`);
+    if (!ok || !json.ok) {
+      toast(json.error || 'Could not load Tier 2 case', 'err');
+      $('t2DetailRaw').textContent = json.error || 'Case not found.';
+      return;
+    }
+    const c = normalizeT2Case(json.case || {});
+    state.selectedT2Case = c;
+    renderTier2CaseDetail(c);
+  } catch (e) {
+    toast('Failed to load Tier 2 case: ' + e.message, 'err');
+  }
+}
+
+function renderTier2CaseDetail(c) {
+  const pill = $('t2DetailStatusPill');
+  pill.className = 'status-pill ' + statusPillClass(c.tier2_status);
+  pill.textContent = c.tier2_status || 'UNKNOWN';
+  $('t2IncidentId').value = c.incident_id || '';
+  $('t2Analyst').value = $('t2Analyst').value || localStorage.getItem('soc_tier2_analyst_name') || (state.me?.user || '');
+
+  $('t2DetailIncident').innerHTML = [
+    kv('Incident ID', c.incident_id),
+    kv('Alert Name', c.alert_name),
+    kv('Severity', String(c.severity||'unknown').toUpperCase()),
+    kv('Category', c.category),
+    kv('Source', c.source),
+    kv('Tier 2 Status', c.tier2_status),
+    kv('Received (Tier 2)', fmtTime(c.tier2_received_at || c.received_at)),
+    kv('Source Index', c.source_index),
+    kv('Source SID', c.source_sid),
+    kv('Fingerprint', c.fingerprint),
+    kv('Event Count', c.event_count),
+  ].join('');
+
+  $('t2DetailTier1').innerHTML = [
+    kv('Tier 1 Decision', c.tier1_decision),
+    kv('Tier 1 Analyst', c.tier1_analyst),
+    kv('Tier 1 Reviewed At', fmtTime(c.tier1_reviewed_at)),
+    kv('Tier 1 Notes', c.tier1_notes),
+  ].join('');
+
+  const extracted = {
+    incident_id: c.incident_id, alert_name: c.alert_name, severity: c.severity, category: c.category,
+    source: c.source, source_ip: c.source_ip, destination_ip: c.destination_ip,
+    status: c.tier2_status, tier2_status: c.tier2_status,
+    tier1_decision: c.tier1_decision, tier1_analyst: c.tier1_analyst, tier1_notes: c.tier1_notes, tier1_reviewed_at: c.tier1_reviewed_at,
+    tier2_received_at: c.tier2_received_at, tier2_completed_at: c.tier2_completed_at,
+    workflow_execution_id: c._source_execution_id,
+  };
+  $('t2DetailExtracted').textContent = JSON.stringify(extracted, null, 2);
+  const raw = c.raw_event || c.source_incident || c.tier1_review || {};
+  $('t2DetailRaw').textContent = JSON.stringify(raw, null, 2);
+
+  renderTier2DecisionHistory(c.local_tier2_decisions || []);
+}
+
+function renderTier2DecisionHistory(decisions) {
+  const tbody = $('t2DecisionHistoryBody');
+  if (!tbody) return;
+  if (!decisions || !decisions.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No Tier 2 decisions submitted from this portal yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = decisions.map(d => `
+    <tr>
+      <td>${esc(fmtTime(d.created_at))}</td>
+      <td>${esc(d.analyst)}</td>
+      <td>${t2StatusPill(d.decision === 'RESOLVE' ? 'TIER2_RESOLVED' : d.decision === 'ESCALATE_TO_ADMIN' ? 'TIER2_ACTION_REQUIRED' : d.decision === 'NEEDS_INFO' ? 'TIER2_PENDING_INFO' : d.decision)}</td>
+      <td style="font-family:ui-monospace,monospace;font-size:12px">${esc(d.execution_id || '—')}</td>
+      <td>${d.ok ? '<span class="status-pill pill-ok">Submitted</span>' : '<span class="status-pill pill-danger">Failed</span>'}</td>
+    </tr>`).join('');
+}
+
+function renderMyTier2Cases() {
+  const tbody = $('t2MyBody');
+  if (!tbody) return;
+  const mine = (state.me && state.me.user) || '';
+  // We only know local submissions from details; approximate by scanning cases after opening isn't stored. Use local decisions attached in details is unavailable here.
+  // Fallback: show cases whose last local tier2 analyst matches current user (backend includes this summary).
+  const items = state.t2Cases.filter(c => c.local_last_tier2_analyst && mine && c.local_last_tier2_analyst === mine);
+  if (!items.length) { tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No local Tier 2 decisions recorded for this user.</td></tr>'; return; }
+  tbody.innerHTML = items.map(c => `
+    <tr class="row-click" data-t2-id="${esc(c.incident_id)}">
+      <td>${esc(c.incident_id)}</td><td>${esc(c.alert_name||'—')}</td><td>${sevPill(c.severity||'unknown')}</td>
+      <td>${esc(c.local_last_tier2_decision||'—')}</td><td>${esc(fmtTime(c.local_tier2_decision_time))}</td>
+      <td><button class="btn btn-ghost btn-small" data-t2-id="${esc(c.incident_id)}">Open</button></td>
+    </tr>`).join('');
+  tbody.querySelectorAll('[data-t2-id]').forEach(el => el.addEventListener('click', () => openTier2Case(el.dataset.t2Id)));
+}
+
+async function submitTier2Decision() {
+  const incidentId = $('t2IncidentId').value.trim();
+  const analyst = $('t2Analyst').value.trim();
+  const notes = $('t2Notes').value.trim();
+  const decision = $('t2Decision').value;
+  const resBox = $('t2DecisionResult');
+  if (!incidentId) { toast('Incident ID is missing.', 'err'); return; }
+  if (!analyst) { toast('Tier 2 analyst name is required.', 'err'); $('t2Analyst').focus(); return; }
+  if (!notes) { toast('Investigation notes are required.', 'err'); $('t2Notes').focus(); return; }
+  if (!['RESOLVE','ESCALATE_TO_ADMIN','NEEDS_INFO'].includes(decision)) { toast('Invalid decision.', 'err'); return; }
+
+  localStorage.setItem('soc_tier2_analyst_name', analyst);
+  const btn = $('t2SubmitBtn');
+  btn.disabled = true; btn.textContent = 'Submitting...';
+  resBox.className = 'test-result'; resBox.textContent = 'Submitting decision to WF3...';
+  try {
+    const idempotency_key = `t2|${incidentId}|${decision}|${analyst}|${Date.now()}|${Math.random().toString(36).slice(2,10)}`;
+    const { ok, json, status } = await apiPost(`/api/tier2/cases/${encodeURIComponent(incidentId)}/decision`, {
+      incident_id: incidentId, analyst, notes, decision, idempotency_key
+    });
+    if (ok && json.ok) {
+      const r = json.result || {};
+      const statusMap = { RESOLVE:'TIER2_RESOLVED', ESCALATE_TO_ADMIN:'TIER2_ACTION_REQUIRED', NEEDS_INFO:'TIER2_PENDING_INFO' };
+      resBox.className = 'test-result ok';
+      resBox.textContent = `Decision submitted successfully.\nDecision: ${decision}\nResulting status (WF3): ${statusMap[decision] || 'n/a'}\nExecution ID: ${r.execution_id || 'n/a'}\nHTTP status: ${r.status_code || status}\nWebhook: ${r.webhook || 'WF3 Tier 2 Decision Webhook'}`;
+      toast(`Tier 2 decision submitted. Execution: ${r.execution_id || 'n/a'}`, 'ok');
+      $('t2Notes').value = '';
+      await openTier2Case(incidentId);
+      await loadTier2Cases();
+    } else {
+      const msg = json.error || (json.result && json.result.error) || 'Submission failed';
+      resBox.className = 'test-result err';
+      resBox.textContent = `Submission failed: ${msg}${json.result?.status_code ? `\nHTTP status: ${json.result.status_code}` : ''}`;
+      toast(msg, 'err');
+    }
+  } catch (e) {
+    resBox.className = 'test-result err';
+    resBox.textContent = 'Submission error: ' + e.message;
+    toast('Submission error: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Submit Tier 2 Decision';
+  }
+}
+
+/* Admin users */
+async function loadUsers() {
+  const tbody = $('usersBody');
+  if (!tbody) return;
+  tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">Loading users...</td></tr>';
+  try {
+    const { ok, json } = await apiGet('/api/admin/users');
+    if (!ok || !json.ok) { tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${esc(json.error||'Failed to load users')}</td></tr>`; return; }
+    const users = json.users || [];
+    if (!users.length) { tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No users found.</td></tr>'; return; }
+    tbody.innerHTML = users.map(u => `
+      <tr>
+        <td>${esc(u.id)}</td>
+        <td>${esc(u.username)}</td>
+        <td>${esc(u.role)}</td>
+        <td>${u.active ? '<span class="status-pill pill-ok">Active</span>' : '<span class="status-pill pill-muted">Disabled</span>'}</td>
+        <td>${esc(fmtTime(u.created_at))}</td>
+        <td>${u.active ? `<button class="btn btn-ghost btn-small" data-disable-user="${esc(u.id)}">Disable</button>` : '—'}</td>
+      </tr>`).join('');
+    tbody.querySelectorAll('[data-disable-user]').forEach(btn => btn.addEventListener('click', () => disableUser(btn.dataset.disableUser)));
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Error: ${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function createUser() {
+  const username = $('newUserName').value.trim();
+  const display_name = $('newUserDisplay').value.trim();
+  const role = $('newUserRole').value;
+  const password = $('newUserPassword').value;
+  const res = $('createUserResult');
+  res.className='test-result'; res.textContent='Creating user...';
+  try {
+    const { ok, json } = await apiPost('/api/admin/users', { username, display_name, role, password });
+    if (ok && json.ok) {
+      res.className='test-result ok'; res.textContent = `User created: ${json.user.username} (${json.user.role})`;
+      $('newUserName').value=''; $('newUserDisplay').value=''; $('newUserPassword').value='';
+      toast('User created.', 'ok');
+      await loadUsers();
+    } else {
+      res.className='test-result err'; res.textContent = json.error || 'Failed to create user';
+    }
+  } catch (e) { res.className='test-result err'; res.textContent = e.message; }
+}
+
+async function disableUser(id) {
+  if (!confirm('Disable this user account?')) return;
+  try {
+    const { ok, json } = await apiPost(`/api/admin/users/${encodeURIComponent(id)}/disable`, {});
+    if (ok && json.ok) { toast('User disabled.', 'ok'); await loadUsers(); }
+    else toast(json.error || 'Failed to disable user', 'err');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+
 async function loadReviewQueue() {
+  const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+  if (!(role === 'TIER1_ANALYST' || role === 'ADMIN')) return;
   const tbody = $('reviewQueueBody');
   if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">Loading Tier 1 review queue from Splunk...</td></tr>';
   try {
@@ -403,7 +794,10 @@ function renderReviewQueue() {
 
 /* Alerts */
 async function loadAlerts() {
+  const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+  if (!(role === 'TIER1_ANALYST' || role === 'ADMIN')) return;
   const tbody = $('recentAlertsBody');
+  if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">Loading alerts from Splunk...</td></tr>';
   try {
     const { json } = await apiGet('/api/alerts');
@@ -974,6 +1368,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // password save on settings page
   const sp = $('savePasswordBtn'); if (sp) sp.addEventListener('click', () => saveFromSettings());
+
+  // Tier 2
+  if ($('refreshTier2Btn')) $('refreshTier2Btn').addEventListener('click', loadTier2Cases);
+  if ($('refreshTier2QueueBtn')) $('refreshTier2QueueBtn').addEventListener('click', loadTier2Cases);
+  if ($('backToT2Btn')) $('backToT2Btn').addEventListener('click', () => showPage('tier2-cases'));
+  if ($('t2SubmitBtn')) $('t2SubmitBtn').addEventListener('click', submitTier2Decision);
+  ['t2Search','t2FilterStatus','t2FilterSeverity'].forEach(id => { const el=$(id); if(el){ el.addEventListener('input', renderTier2CasesTable); el.addEventListener('change', renderTier2CasesTable);} });
+
+  // Admin
+  if ($('createUserBtn')) $('createUserBtn').addEventListener('click', createUser);
+  if ($('refreshUsersBtn')) $('refreshUsersBtn').addEventListener('click', loadUsers);
 
   init();
 });

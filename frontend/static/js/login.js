@@ -8,11 +8,16 @@ async function postJSON(url, data) {
   return { ok: res.ok, status: res.status, json };
 }
 
+function redirectForRole(role) {
+  if (role === 'TIER2_ANALYST') return '/#tier2-overview';
+  return '/';
+}
+
 async function init() {
   try {
     const res = await fetch('/api/auth/me', { headers: { 'Accept': 'application/json' }});
     const me = await res.json();
-    if (me.authenticated) { window.location.href = '/'; return; }
+    if (me.authenticated) { window.location.href = redirectForRole(me.role); return; }
     if (!me.admin_initialized) {
       document.getElementById('setupAdminBox').style.display = 'block';
       document.getElementById('loginSubtitle').textContent = 'Create the local administrator account to begin setup.';

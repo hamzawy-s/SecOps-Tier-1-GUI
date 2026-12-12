@@ -188,3 +188,164 @@ def find_executions_for_incident(cfg: dict, incident_id: str) -> Dict[str, Any]:
                 matches.append(m)
         found[label] = {"matches": matches, "count": len(matches)}
     return {"ok": True, "incident_id": incident_id, "found": found}
+
+def get_workflow_executions_full(cfg: dict, workflow_id: str, limit: int = 100) -> Dict[str, Any]:
+    """Return executions including raw results/result (used for read-only case extraction)."""
+    base = _base(cfg)
+    url = f"{base}/workflows/{workflow_id}/executions"
+    try:
+        r = requests.get(url, headers=_headers(cfg), timeout=20)
+    except Exception as e:
+        return {"ok": False, "error": str(type(e).__name__), "executions": []}
+    if r.status_code != 200:
+        return {"ok": False, "error": f"HTTP {r.status_code}", "executions": []}
+    data = r.json()
+    items = data if isinstance(data, list) else (data.get("data") or data.get("executions") or [])
+    return {"ok": True, "executions": items[:limit]}
+
+
+def submit_tier2_decision_webhook(cfg: dict, payload: dict) -> Dict[str, Any]:
+    """Submit Tier 2 decision to existing WF3 Tier 2 decision webhook (read-only discovered ID)."""
+    base = _base(cfg)
+    webhook_id = KNOWN["wf3_decision_webhook"]
+    url = f"{base}/hooks/webhook_{webhook_id}"
+    try:
+        r = requests.post(url, json=payload, headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg.get('shuffle_api_key','')}"}, timeout=20)
+    except Exception as e:
+        return {"ok": False, "error": f"Request failed: {type(e).__name__}", "url": url, "webhook_id": webhook_id}
+    body = None
+    text_body = r.text
+    try:
+        body = r.json()
+    except Exception:
+        body = {"raw": text_body[:1000]}
+    execution_id = None
+    if isinstance(body, dict):
+        execution_id = body.get("execution_id") or body.get("id")
+    ok = 200 <= r.status_code < 300
+    return {"ok": ok, "status_code": r.status_code, "body": body, "execution_id": execution_id, "webhook_url": url, "workflow_id": KNOWN["wf3"], "webhook_id": webhook_id}
+
+
+def _safe_json_loads(v):
+    if isinstance(v, (dict, list)):
+        return v
+    if isinstance(v, str):
+        t = v.strip()
+        if not t:
+            return None
+        try:
+            return json.loads(t)
+        except Exception:
+            return None
+    return None
+
+
+def _extract_case_from_wf3_execution(ex: dict):
+    """Extract Tier 2 case from a WF3 execution (read-only). Prefers build_tier2_case.message."""
+    results = ex.get("results") or []
+    by_label = {}
+    for step in results:
+        a = step.get("action") or {}
+        label = a.get("label") or a.get("name")
+        by_label[label] = step
+    # decision-path execution? (has validate_tier2_decision)
+    if "validate_tier2_decision" in by_label:
+        b = by_label.get("build_tier2_review_record")
+        if b:
+            res = _safe_json_loads(b.get("result"))
+            if isinstance(res, dict):
+                msg = res.get("message") if isinstance(res.get("message"), dict) else res
+                if isinstance(msg, dict) and msg.get("incident_id"):
+                    msg = dict(msg)
+                    msg["_source_execution_id"] = ex.get("execution_id")
+                    msg["_source_execution_type"] = "tier2_decision"
+                    msg["_execution_status"] = ex.get("status")
+                    msg["_completed_at"] = ex.get("completed_at") or ex.get("started_at")
+                    return msg
+        return None
+    # escalation-intake path
+    case = None
+    b = by_label.get("build_tier2_case")
+    if b:
+        res = _safe_json_loads(b.get("result"))
+        if isinstance(res, dict):
+            msg = res.get("message") if isinstance(res.get("message"), dict) else res
+            if isinstance(msg, dict) and msg.get("incident_id"):
+                case = dict(msg)
+    if case is None:
+        v = by_label.get("validate_tier2_escalation")
+        if v:
+            res = _safe_json_loads(v.get("result"))
+            if isinstance(res, dict):
+                msg = res.get("message") if isinstance(res.get("message"), dict) else None
+                if isinstance(msg, dict) and msg.get("incident_id"):
+                    case = dict(msg)
+    if case is None:
+        return None
+    case["_source_execution_id"] = ex.get("execution_id")
+    case["_source_execution_type"] = "escalation_intake"
+    case["_execution_status"] = ex.get("status")
+    case["_started_at"] = ex.get("started_at")
+    case["_completed_at"] = ex.get("completed_at")
+    t1 = case.get("tier1_review") if isinstance(case.get("tier1_review"), dict) else {}
+    nested = t1.get("tier1_review") if isinstance(t1.get("tier1_review"), dict) else {}
+
+    def pick(*keys):
+        for src in (case, t1, nested):
+            if isinstance(src, dict):
+                for k in keys:
+                    v = src.get(k)
+                    if v not in (None, ""):
+                        return v
+        return None
+
+    case["tier1_decision"] = pick("tier1_decision", "decision")
+    case["tier1_analyst"] = pick("tier1_analyst", "analyst")
+    case["tier1_notes"] = pick("tier1_notes", "notes")
+    case["tier1_reviewed_at"] = pick("tier1_reviewed_at", "reviewed_at")
+    return case
+
+
+def get_tier2_cases(cfg: dict, limit: int = 100) -> Dict[str, Any]:
+    """Read-only: derive Tier 2 cases from WF3 executions (actual live data source)."""
+    wf3 = KNOWN["wf3"]
+    res = get_workflow_executions_full(cfg, wf3, limit=limit)
+    if not res.get("ok"):
+        return {"ok": False, "error": res.get("error", "Could not fetch WF3 executions"), "cases": []}
+    cases_by_id = {}
+    for ex in res.get("executions", []):
+        case = _extract_case_from_wf3_execution(ex)
+        if not case:
+            continue
+        inc = str(case.get("incident_id") or "").strip()
+        if not inc:
+            continue
+        existing = cases_by_id.get(inc)
+
+        def score(c):
+            t = str(c.get("tier2_completed_at") or c.get("_completed_at") or c.get("_started_at") or c.get("tier2_received_at") or "")
+            is_decision = 1 if c.get("_source_execution_type") == "tier2_decision" else 0
+            is_final = 1 if str(c.get("status") or "").upper() in ("TIER2_RESOLVED", "TIER2_ACTION_REQUIRED", "TIER2_PENDING_INFO") else 0
+            return (is_final, is_decision, t)
+
+        if (existing is None) or (score(case) >= score(existing)):
+            if existing and isinstance(existing.get("tier1_review"), dict) and not isinstance(case.get("tier1_review"), dict):
+                case["tier1_review"] = existing["tier1_review"]
+            if existing:
+                for k in ("source_incident", "raw_event", "alert_name", "severity", "category", "source_ip", "destination_ip", "source", "received_at", "fingerprint", "source_sid"):
+                    if case.get(k) in (None, "") and existing.get(k) not in (None, ""):
+                        case[k] = existing.get(k)
+            cases_by_id[inc] = case
+    cases = list(cases_by_id.values())
+    cases.sort(key=lambda c: str(c.get("tier2_received_at") or c.get("_started_at") or ""), reverse=True)
+    return {"ok": True, "cases": cases, "source": "wf3_executions", "workflow_id": wf3}
+
+
+def get_tier2_case(cfg: dict, incident_id: str) -> Dict[str, Any]:
+    res = get_tier2_cases(cfg, limit=200)
+    if not res.get("ok"):
+        return res
+    for c in res.get("cases", []):
+        if str(c.get("incident_id")) == str(incident_id):
+            return {"ok": True, "case": c, "source": res.get("source")}
+    return {"ok": False, "error": "Tier 2 case not found in WF3 execution evidence", "case": None}

@@ -288,9 +288,9 @@ SESSIONS = {}
 SESS_TTL = 8 * 3600
 
 
-def create_session(username: str) -> str:
+def create_session(username: str, role: str = "ADMIN", user_id=None) -> str:
     sid = secrets.token_urlsafe(32)
-    SESSIONS[sid] = {"user": username, "exp": time.time() + SESS_TTL}
+    SESSIONS[sid] = {"user": username, "role": role, "user_id": user_id, "exp": time.time() + SESS_TTL}
     return sid
 
 

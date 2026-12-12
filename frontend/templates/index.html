@@ -24,13 +24,19 @@
         </div>
       </div>
       <nav class="nav" id="mainNav">
-        <button class="nav-item active" data-page="overview"><span class="nav-ic">◫</span><span>Overview</span></button>
-        <button class="nav-item" data-page="alerts"><span class="nav-ic">⚠</span><span>Alerts</span></button>
-        <button class="nav-item" data-page="review"><span class="nav-ic">▣</span><span>Tier 1 Review Queue</span></button>
-        <button class="nav-item" data-page="investigations"><span class="nav-ic">⌕</span><span>My Investigations</span></button>
-        <button class="nav-item" data-page="escalated"><span class="nav-ic">↗</span><span>Escalated Incidents</span></button>
-        <button class="nav-item" data-page="history"><span class="nav-ic">◷</span><span>Incident History</span></button>
-        <button class="nav-item" data-page="settings"><span class="nav-ic">⚙</span><span>Connections &amp; Settings</span></button>
+        <button class="nav-item active" data-page="overview" data-role="tier1"><span class="nav-ic">◫</span><span>Overview</span></button>
+        <button class="nav-item" data-page="alerts" data-role="tier1"><span class="nav-ic">⚠</span><span>Alerts</span></button>
+        <button class="nav-item" data-page="review" data-role="tier1"><span class="nav-ic">▣</span><span>Tier 1 Review Queue</span></button>
+        <button class="nav-item" data-page="investigations" data-role="tier1"><span class="nav-ic">⌕</span><span>My Investigations</span></button>
+        <button class="nav-item" data-page="escalated" data-role="tier1"><span class="nav-ic">↗</span><span>Escalated Incidents</span></button>
+        <button class="nav-item" data-page="history" data-role="tier1"><span class="nav-ic">◷</span><span>Incident History</span></button>
+        <div class="nav-sep" data-role="tier2"></div>
+        <button class="nav-item" data-page="tier2-overview" data-role="tier2"><span class="nav-ic">◫</span><span>Tier 2 Dashboard</span></button>
+        <button class="nav-item" data-page="tier2-cases" data-role="tier2"><span class="nav-ic">▣</span><span>Tier 2 Case Queue</span></button>
+        <button class="nav-item" data-page="tier2-my" data-role="tier2"><span class="nav-ic">⌕</span><span>My Tier 2 Cases</span></button>
+        <div class="nav-sep" data-role="admin"></div>
+        <button class="nav-item" data-page="admin-users" data-role="admin"><span class="nav-ic">👤</span><span>User Accounts</span></button>
+        <button class="nav-item" data-page="settings" data-role="admin"><span class="nav-ic">⚙</span><span>Connections &amp; Settings</span></button>
       </nav>
       <div class="sidebar-foot">
         <div class="env-pill" id="envPill"><span class="dot dot-muted"></span><span id="envPillText">Checking connections...</span></div>
@@ -365,6 +371,120 @@
               <table class="data-table"><thead><tr><th>Incident ID</th><th>Alert</th><th>Severity</th><th>Status</th><th>Last Analyst</th><th>Detection Time</th><th>Action</th></tr></thead>
               <tbody id="historyBody"><tr><td colspan="7" class="empty-cell">No history loaded.</td></tr></tbody></table>
             </div>
+          </div>
+        </section>
+
+        <!-- TIER 2 DASHBOARD -->
+        <section id="page-tier2-overview" class="page-section" style="display:none">
+          <div class="stats-grid">
+            <div class="glass stat-card"><div class="stat-label">Total Tier 2 Cases</div><div class="stat-value" id="t2StatTotal">—</div><div class="stat-meta">WF3 escalation cases</div></div>
+            <div class="glass stat-card"><div class="stat-label">Pending</div><div class="stat-value info" id="t2StatPending">—</div><div class="stat-meta">UNDER_TIER2_REVIEW / pending</div></div>
+            <div class="glass stat-card"><div class="stat-label">Resolved</div><div class="stat-value ok" id="t2StatResolved">—</div><div class="stat-meta">TIER2_RESOLVED</div></div>
+            <div class="glass stat-card"><div class="stat-label">Escalated</div><div class="stat-value warn" id="t2StatEscalated">—</div><div class="stat-meta">TIER2_ACTION_REQUIRED</div></div>
+            <div class="glass stat-card"><div class="stat-label">Needs Info</div><div class="stat-value" id="t2StatNeedsInfo">—</div><div class="stat-meta">TIER2_PENDING_INFO</div></div>
+          </div>
+          <div class="glass card">
+            <div class="card-head"><div><h4>Recent Tier 2 Cases</h4><p class="muted">Real cases derived from WF3 execution evidence (read-only). Prioritizes UNDER_TIER2_REVIEW.</p></div>
+              <div class="card-head-actions"><button class="btn btn-secondary btn-small" id="refreshTier2Btn">Refresh</button></div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Incident ID</th><th>Alert</th><th>Severity</th><th>Source</th><th>Tier 1 Decision</th><th>Tier 1 Analyst</th><th>Received</th><th>Tier 2 Status</th><th>Action</th></tr></thead>
+                <tbody id="t2RecentBody"><tr><td colspan="9" class="empty-cell">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TIER 2 CASE QUEUE -->
+        <section id="page-tier2-cases" class="page-section" style="display:none">
+          <div class="glass card">
+            <div class="card-head"><div><h4>Tier 2 Case Queue</h4><p class="muted">WF3 cases. Data source: WF3 executions (read-only). UNDER_TIER2_REVIEW shown first.</p></div>
+              <div class="card-head-actions"><button class="btn btn-secondary btn-small" id="refreshTier2QueueBtn">Refresh</button></div>
+            </div>
+            <div class="filters-bar">
+              <input id="t2Search" class="search-input" placeholder="Search incident ID..." />
+              <select id="t2FilterStatus" class="filter-select"><option value="">All statuses</option><option value="UNDER_TIER2_REVIEW">UNDER_TIER2_REVIEW</option><option value="TIER2_RESOLVED">TIER2_RESOLVED</option><option value="TIER2_ACTION_REQUIRED">TIER2_ACTION_REQUIRED</option><option value="TIER2_PENDING_INFO">TIER2_PENDING_INFO</option></select>
+              <select id="t2FilterSeverity" class="filter-select"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Incident ID</th><th>Alert</th><th>Severity</th><th>Source</th><th>Tier 1 Decision</th><th>Tier 1 Analyst</th><th>Received</th><th>Tier 2 Status</th><th>Action</th></tr></thead>
+                <tbody id="t2CasesBody"><tr><td colspan="9" class="empty-cell">No cases loaded.</td></tr></tbody>
+              </table>
+            </div>
+            <div class="table-footer"><div id="t2CasesCount" class="muted">0 cases</div></div>
+          </div>
+        </section>
+
+        <!-- TIER 2 CASE DETAIL -->
+        <section id="page-tier2-case-detail" class="page-section" style="display:none">
+          <div class="detail-top">
+            <button class="btn btn-ghost" id="backToT2Btn">← Back to Tier 2 queue</button>
+            <div class="detail-top-actions"><span id="t2DetailStatusPill" class="status-pill">Status</span></div>
+          </div>
+          <div class="detail-grid">
+            <div class="glass card"><div class="card-head"><div><h4>Incident Information</h4><p class="muted">Case / incident fields.</p></div></div><div class="kv-grid" id="t2DetailIncident"></div></div>
+            <div class="glass card"><div class="card-head"><div><h4>Tier 1 Review</h4><p class="muted">Tier 1 decision/analyst/notes (supports new aliases and nested tier1_review).</p></div></div><div class="kv-grid" id="t2DetailTier1"></div></div>
+          </div>
+          <div class="glass card">
+            <div class="card-head"><div><h4>Original Alert / Source Metadata</h4><p class="muted">Raw/source context (read-only).</p></div></div>
+            <div class="evidence-grid">
+              <div><div class="subhead">Key Fields</div><pre class="json-view" id="t2DetailExtracted"></pre></div>
+              <div><div class="subhead">Raw Event / Source Incident</div><pre class="json-view" id="t2DetailRaw"></pre></div>
+            </div>
+          </div>
+
+          <div class="glass card decision-card">
+            <div class="card-head"><div><h4>Tier 2 Investigation Decision</h4><p class="muted">Submit to existing WF3 Tier 2 Decision Webhook (no workflow changes). Required by WF3: analyst + notes.</p></div><div class="muted small-note">Webhook: WF3 Tier 2 decision</div></div>
+            <div class="decision-form-grid">
+              <label class="field"><span>Tier 2 Analyst *</span><input id="t2Analyst" placeholder="Your name" /></label>
+              <label class="field"><span>Incident ID (read-only)</span><input id="t2IncidentId" readonly /></label>
+              <label class="field field-span2"><span>Investigation Notes *</span><textarea id="t2Notes" rows="5" placeholder="Document investigation and reason for decision..."></textarea></label>
+              <label class="field field-span2"><span>Decision (WF3-supported)</span>
+                <select id="t2Decision">
+                  <option value="RESOLVE">RESOLVE — close as Tier 2 resolved (sets TIER2_RESOLVED)</option>
+                  <option value="ESCALATE_TO_ADMIN">ESCALATE_TO_ADMIN — requires admin action (sets TIER2_ACTION_REQUIRED)</option>
+                  <option value="NEEDS_INFO">NEEDS_INFO — request more info (sets TIER2_PENDING_INFO)</option>
+                </select>
+              </label>
+            </div>
+            <div class="decision-actions">
+              <button class="decision-btn resolve" id="t2SubmitBtn"><span class="decision-btn-title">Submit Tier 2 Decision</span><span class="decision-btn-desc">Sends to WF3 Tier 2 Decision webhook and records result.</span></button>
+            </div>
+            <div id="t2DecisionResult" class="test-result"></div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><div><h4>Local Tier 2 Decision History</h4><p class="muted">Local portal audit for Tier 2 submissions.</p></div></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Time</th><th>Analyst</th><th>Decision</th><th>Execution ID</th><th>Result</th></tr></thead><tbody id="t2DecisionHistoryBody"><tr><td colspan="5" class="empty-cell">No Tier 2 decisions submitted yet.</td></tr></tbody></table></div>
+          </div>
+        </section>
+
+        <!-- TIER 2 MY CASES -->
+        <section id="page-tier2-my" class="page-section" style="display:none">
+          <div class="glass card">
+            <div class="card-head"><div><h4>My Tier 2 Cases</h4><p class="muted">Cases where you submitted a local Tier 2 decision from this portal.</p></div></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Incident ID</th><th>Alert</th><th>Severity</th><th>My Decision</th><th>Time</th><th>Action</th></tr></thead><tbody id="t2MyBody"><tr><td colspan="6" class="empty-cell">No local Tier 2 decisions yet.</td></tr></tbody></table></div>
+          </div>
+        </section>
+
+        <!-- ADMIN USERS -->
+        <section id="page-admin-users" class="page-section" style="display:none">
+          <div class="section-header"><div><p class="eyebrow">Administration</p><h3>User Accounts</h3><p class="muted">Admin creates analyst accounts. No public self-registration. Passwords are hashed server-side.</p></div></div>
+          <div class="glass card">
+            <div class="card-head"><div><h4>Create User</h4></div></div>
+            <div class="form-grid">
+              <label class="field"><span>Username</span><input id="newUserName" placeholder="username" /></label>
+              <label class="field"><span>Display name</span><input id="newUserDisplay" placeholder="Full name" /></label>
+              <label class="field"><span>Role</span><select id="newUserRole"><option value="TIER1_ANALYST">TIER1_ANALYST</option><option value="TIER2_ANALYST">TIER2_ANALYST</option><option value="ADMIN">ADMIN</option></select></label>
+              <label class="field"><span>Temporary password</span><input id="newUserPassword" type="password" placeholder="Set strong password" /></label>
+            </div>
+            <div class="card-actions"><button class="btn btn-primary" id="createUserBtn">Create User</button><div id="createUserResult" class="test-result"></div></div>
+          </div>
+          <div class="glass card" style="margin-top:16px">
+            <div class="card-head"><div><h4>Existing Users</h4></div><button class="btn btn-secondary btn-small" id="refreshUsersBtn">Refresh</button></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>ID</th><th>Username</th><th>Role</th><th>Active</th><th>Created</th><th>Action</th></tr></thead><tbody id="usersBody"><tr><td colspan="6" class="empty-cell">Loading...</td></tr></tbody></table></div>
           </div>
         </section>
 

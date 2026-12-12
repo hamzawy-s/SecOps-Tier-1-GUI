@@ -14,7 +14,13 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from backend.security import load_config, save_config, public_config, create_session, get_session, clear_session, redact_text, hash_password, verify_password
-from backend.database.database import init_db, log_audit, save_decision, get_decision_by_idempotency, list_decisions, list_workflow_refs, save_workflow_ref
+from backend.database.database import (
+    init_db, log_audit,
+    save_decision, get_decision_by_idempotency, list_decisions,
+    list_workflow_refs, save_workflow_ref,
+    create_user, get_user_by_username, list_users, count_active_admins, set_user_active,
+    save_tier2_decision, get_tier2_decision_by_idempotency, list_tier2_decisions,
+)
 from backend.integrations import splunk as splunk_int
 from backend.integrations import shuffle as shuffle_int
 
@@ -110,14 +116,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _require_auth_api(self):
-        cfg = load_config()
+    def _require_auth_api(self, roles=None):
         sid = self._get_cookie("portal_session")
         sess = get_session(sid)
         if not sess:
             self._send_json(401, {"error": "Authentication required"})
             return None
+        # Backward compat: legacy sessions (pre-RBAC) were admin-only.
+        if not sess.get("role"):
+            sess["role"] = "ADMIN"
+        if roles:
+            role = (sess or {}).get("role")
+            if role not in roles:
+                self._send_json(403, {"error": "Forbidden"})
+                return None
         return sess
+
+    def _user_display(self):
+        sess = get_session(self._get_cookie("portal_session")) or {}
+        return sess.get("user")
 
     def _require_csrf(self):
         # Simple CSRF: require custom header for state-changing requests
@@ -190,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {
                 "authenticated": bool(sess),
                 "user": (sess or {}).get("user"),
+                "role": (sess or {}).get("role"),
                 "configured": bool(cfg.get("configured")),
                 "admin_initialized": bool(cfg.get("admin_initialized")),
                 "setup_complete": bool(cfg.get("setup_complete")),
@@ -200,9 +218,109 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()
             return self._send_json(200, {"ok": True, "admin_initialized": bool(cfg.get("admin_initialized")), "configured": bool(cfg.get("configured"))})
 
+        # role-aware gating
+        tier1_roles = {"TIER1_ANALYST", "ADMIN"}
+        tier2_roles = {"TIER2_ANALYST", "ADMIN"}
+        admin_roles = {"ADMIN"}
+
+        # Tier 2 read-only APIs
+        if path == "/api/tier2/cases":
+            sess = self._require_auth_api(roles=tier2_roles)
+            if not sess: return
+            cfg = load_config()
+            if not (cfg.get("shuffle_api_key") or cfg.get("shuffle_base_url")):
+                return self._send_json(200, {"ok": False, "error": "Shuffle is not configured.", "cases": [], "counts": {}})
+            res = shuffle_int.get_tier2_cases(cfg, limit=200)
+            cases = res.get("cases", []) if res.get("ok") else []
+            # attach local Tier 2 decision history summary
+            enriched = []
+            for c in cases:
+                item = dict(c)
+                # Defensive normalization for older records (nested tier1_review, unprefixed fields)
+                t1 = item.get("tier1_review") if isinstance(item.get("tier1_review"), dict) else {}
+                nested = t1.get("tier1_review") if isinstance(t1.get("tier1_review"), dict) else {}
+                def pick(*keys):
+                    for src in (item, t1, nested):
+                        if isinstance(src, dict):
+                            for k in keys:
+                                v = src.get(k)
+                                if v not in (None, ""):
+                                    return v
+                    return None
+                item["tier1_decision"] = pick("tier1_decision", "decision")
+                item["tier1_analyst"] = pick("tier1_analyst", "analyst")
+                item["tier1_notes"] = pick("tier1_notes", "notes")
+                item["tier1_reviewed_at"] = pick("tier1_reviewed_at", "reviewed_at")
+                item["alert_name"] = pick("alert_name") or item.get("alert_name")
+                item["severity"] = pick("severity") or item.get("severity")
+                item["source"] = pick("source") or item.get("source") or "Splunk/WF3"
+                item["received_at"] = pick("received_at", "tier2_received_at") or item.get("received_at")
+
+                decs = list_tier2_decisions(item.get("incident_id"))
+                last = decs[0] if decs else None
+                item["local_last_tier2_decision"] = last["decision"] if last else None
+                item["local_last_tier2_analyst"] = last["analyst"] if last else None
+                item["local_tier2_decision_time"] = last["created_at"] if last else None
+                # normalize display status
+                st = str(item.get("status") or item.get("tier2_status") or "UNDER_TIER2_REVIEW")
+                item["status"] = st
+                item["tier2_status"] = st
+                enriched.append(item)
+            counts = compute_tier2_counts(enriched)
+            return self._send_json(200, {"ok": bool(res.get("ok")), "cases": enriched, "counts": counts, "source": res.get("source"), "error": res.get("error")})
+
+        if path.startswith("/api/tier2/cases/"):
+            sess = self._require_auth_api(roles=tier2_roles)
+            if not sess: return
+            incident_id = path.split("/")[-1]
+            cfg = load_config()
+            if not (cfg.get("shuffle_api_key") or cfg.get("shuffle_base_url")):
+                return self._send_json(200, {"ok": False, "error": "Shuffle is not configured."})
+            res = shuffle_int.get_tier2_case(cfg, incident_id)
+            if not res.get("ok"):
+                return self._send_json(404, {"ok": False, "error": res.get("error", "Case not found")})
+            case = res.get("case") or {}
+            # Defensive normalization: support new top-level aliases and older nested tier1_review
+            t1 = case.get("tier1_review") if isinstance(case.get("tier1_review"), dict) else {}
+            nested = t1.get("tier1_review") if isinstance(t1.get("tier1_review"), dict) else {}
+            def pick(*keys):
+                for src in (case, t1, nested):
+                    if isinstance(src, dict):
+                        for k in keys:
+                            v = src.get(k)
+                            if v not in (None, ""):
+                                return v
+                return None
+            case["tier1_decision"] = pick("tier1_decision", "decision")
+            case["tier1_analyst"] = pick("tier1_analyst", "analyst")
+            case["tier1_notes"] = pick("tier1_notes", "notes")
+            case["tier1_reviewed_at"] = pick("tier1_reviewed_at", "reviewed_at")
+            case["status"] = case.get("status") or case.get("tier2_status") or "UNDER_TIER2_REVIEW"
+            case["tier2_status"] = case.get("tier2_status") or case.get("status")
+
+            case["local_tier2_decisions"] = list_tier2_decisions(incident_id)
+            case["local_tier1_decisions"] = list_decisions(incident_id)
+            try:
+                case["workflow_correlation"] = shuffle_int.find_executions_for_incident(cfg, incident_id)
+            except Exception:
+                case["workflow_correlation"] = {"ok": False}
+            return self._send_json(200, {"ok": True, "case": case, "source": res.get("source")})
+
+        if path == "/api/admin/users":
+            sess = self._require_auth_api(roles=admin_roles)
+            if not sess: return
+            return self._send_json(200, {"ok": True, "users": list_users()})
+
         sess = self._require_auth_api()
         if not sess:
             return
+        # block Tier 1-only endpoints for Tier 2 users (and vice versa for tier2 done above)
+        if path in ("/api/connections/status","/api/connections/discover","/api/alerts","/api/review-queue","/api/incidents") or path.startswith("/api/alerts/") or path.startswith("/api/incidents/") or path.startswith("/api/workflows/"):
+            if (sess.get("role") not in tier1_roles):
+                return self._send_json(403, {"error": "Forbidden"})
+        if path in ("/api/config",):
+            if (sess.get("role") != "ADMIN"):
+                return self._send_json(403, {"error": "Forbidden"})
 
         if path == "/api/connections/status":
             cfg = load_config()
@@ -412,12 +530,38 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
 
         if path == "/api/connections/test":
+            if sess.get("role") != "ADMIN":
+                return self._send_json(403, {"error": "Forbidden"})
             return self._handle_test_connections(body)
         if path == "/api/connections/save":
+            if sess.get("role") != "ADMIN":
+                return self._send_json(403, {"error": "Forbidden"})
             return self._handle_save_connections(body)
         if path.startswith("/api/incidents/") and path.endswith("/decision"):
+            if sess.get("role") not in ("TIER1_ANALYST","ADMIN"):
+                return self._send_json(403, {"error": "Forbidden"})
             incident_id = path.split("/")[3]
             return self._handle_submit_decision(incident_id, body, sess)
+
+        if path.startswith("/api/tier2/cases/") and path.endswith("/decision"):
+            if sess.get("role") not in ("TIER2_ANALYST","ADMIN"):
+                return self._send_json(403, {"error": "Forbidden"})
+            incident_id = path.split("/")[4]
+            return self._handle_submit_tier2_decision(incident_id, body, sess)
+
+        if path == "/api/admin/users":
+            if sess.get("role") != "ADMIN":
+                return self._send_json(403, {"error": "Forbidden"})
+            return self._handle_create_user(body, sess)
+
+        if path.startswith("/api/admin/users/") and path.endswith("/disable"):
+            if sess.get("role") != "ADMIN":
+                return self._send_json(403, {"error": "Forbidden"})
+            try:
+                uid = int(path.split("/")[4])
+            except Exception:
+                return self._send_json(400, {"error": "Invalid user id"})
+            return self._handle_disable_user(uid, body, sess)
 
         return self._send_json(404, {"error": "Not found"})
 
@@ -430,13 +574,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(403, {"ok": False, "error": "Initial administrator setup is required.", "setup_required": True})
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
-        stored = cfg.get("portal_admin_password_hash") or ""
-        if username and username == cfg.get("portal_admin_user") and verify_password(password, stored):
-            sid = create_session(username)
+
+        # Preferred: users table (RBAC)
+        user = None
+        try:
+            user = get_user_by_username(username)
+        except Exception:
+            user = None
+        if user and int(user.get("active") or 0) == 1 and verify_password(password, user.get("password_hash") or ""):
+            sid = create_session(user["username"], role=user.get("role") or "TIER1_ANALYST", user_id=user.get("id"))
             self._extra_headers = []
             self._set_cookie("portal_session", sid)
-            log_audit("login_success", actor=username, details={"remote": self.client_address[0]})
-            return self._send_json(200, {"ok": True, "user": username})
+            log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": user.get("role")})
+            return self._send_json(200, {"ok": True, "user": user["username"], "role": user.get("role")})
+
+        # Backward-compatible legacy admin login (config-based) -> ADMIN
+        stored = cfg.get("portal_admin_password_hash") or ""
+        if username and username == cfg.get("portal_admin_user") and verify_password(password, stored):
+            # ensure migrated user row exists
+            try:
+                if not get_user_by_username(username):
+                    create_user(username, stored, "ADMIN", display_name=username, created_by="legacy-login-migration")
+            except Exception:
+                pass
+            sid = create_session(username, role="ADMIN", user_id=None)
+            self._extra_headers = []
+            self._set_cookie("portal_session", sid)
+            log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": "ADMIN", "legacy": True})
+            return self._send_json(200, {"ok": True, "user": username, "role": "ADMIN"})
+
         log_audit("login_failed", actor=username, details={"remote": self.client_address[0]})
         return self._send_json(401, {"ok": False, "error": "Invalid username or password"})
 
@@ -457,16 +623,23 @@ class Handler(BaseHTTPRequestHandler):
         # basic strength policy
         if len(password) < 10 or not any(c.islower() for c in password) or not any(c.isupper() for c in password) or not any(c.isdigit() for c in password):
             return self._send_json(400, {"ok": False, "error": "Password must be at least 10 characters and include upper/lowercase letters and a number."})
+        pwd_hash = hash_password(password)
         cfg["portal_admin_user"] = username
-        cfg["portal_admin_password_hash"] = hash_password(password)
+        cfg["portal_admin_password_hash"] = pwd_hash
         cfg["portal_admin_password"] = ""
         cfg["admin_initialized"] = True
         save_config(cfg)
+        # create ADMIN user record (RBAC)
+        try:
+            if not get_user_by_username(username):
+                create_user(username, pwd_hash, "ADMIN", display_name=username, created_by="initial-setup")
+        except Exception:
+            pass
         log_audit("admin_initialized", actor=username, details={"remote": self.client_address[0]})
-        sid = create_session(username)
+        sid = create_session(username, role="ADMIN")
         self._extra_headers = []
         self._set_cookie("portal_session", sid)
-        return self._send_json(200, {"ok": True, "user": username, "admin_initialized": True})
+        return self._send_json(200, {"ok": True, "user": username, "role": "ADMIN", "admin_initialized": True})
 
     def _handle_test_connections(self, body):
         cfg = load_config()
@@ -580,7 +753,6 @@ class Handler(BaseHTTPRequestHandler):
         if existing:
             return self._send_json(200, {"ok": True, "duplicate": True, "message": "Decision already submitted (idempotent replay).", "result": existing})
 
-        # prevent conflicting duplicate for same incident+decision within short window? keep simple: allow different decisions but block exact same
         payload = {
             "incident_id": incident_id,
             "analyst": analyst,
@@ -607,7 +779,6 @@ class Handler(BaseHTTPRequestHandler):
         try:
             save_decision(record)
         except Exception as e:
-            # if unique constraint race
             existing = get_decision_by_idempotency(idempotency_key)
             if existing:
                 return self._send_json(200, {"ok": True, "duplicate": True, "message": "Decision already submitted.", "result": existing})
@@ -617,7 +788,6 @@ class Handler(BaseHTTPRequestHandler):
         if result.get("execution_id"):
             save_workflow_ref(incident_id, result.get("workflow_id"), result.get("execution_id"), "tier1_decision", "submitted", {"decision": decision})
 
-        # sanitize response
         safe_result = {
             "ok": result.get("ok"),
             "status_code": result.get("status_code"),
@@ -629,6 +799,119 @@ class Handler(BaseHTTPRequestHandler):
         }
         status = 200 if result.get("ok") else 502
         return self._send_json(status, {"ok": result.get("ok"), "result": safe_result, "message": "Decision submitted to WF2." if result.get("ok") else "Shuffle webhook call failed."})
+
+
+    def _handle_submit_tier2_decision(self, incident_id, body, sess):
+        cfg = load_config()
+        decision = str(body.get("decision") or "").strip().upper()
+        analyst = str(body.get("analyst") or "").strip()
+        notes = str(body.get("notes") or "").strip()
+        idempotency_key = str(body.get("idempotency_key") or "").strip()
+
+        allowed = {"RESOLVE", "ESCALATE_TO_ADMIN", "NEEDS_INFO"}
+        if decision not in allowed:
+            return self._send_json(400, {"ok": False, "error": "Invalid decision"})
+        if not analyst:
+            return self._send_json(400, {"ok": False, "error": "Analyst name is required"})
+        if not notes:
+            return self._send_json(400, {"ok": False, "error": "Investigation notes are required"})
+        if not incident_id:
+            return self._send_json(400, {"ok": False, "error": "Incident ID is required"})
+        if not idempotency_key:
+            import hashlib
+            idempotency_key = hashlib.sha256(f"t2|{incident_id}|{analyst}|{decision}|{notes}".encode()).hexdigest()[:32]
+
+        existing = get_tier2_decision_by_idempotency(idempotency_key)
+        if existing:
+            return self._send_json(200, {"ok": True, "duplicate": True, "message": "Decision already submitted (idempotent replay).", "result": existing})
+
+        # WF3 validate_tier2_decision requires event_type + incident_id + analyst + notes + decision
+        payload = {
+            "event_type": "TIER2_DECISION",
+            "incident_id": incident_id,
+            "analyst": analyst,
+            "notes": notes,
+            "decision": decision,
+            "source": "soc-analyst-portal-tier2",
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        result = shuffle_int.submit_tier2_decision_webhook(cfg, payload)
+        record = {
+            "incident_id": incident_id,
+            "analyst": analyst,
+            "decision": decision,
+            "notes": notes,
+            "idempotency_key": idempotency_key,
+            "workflow_id": result.get("workflow_id"),
+            "webhook_url": result.get("webhook_url"),
+            "execution_id": result.get("execution_id"),
+            "response_status": result.get("status_code"),
+            "response_body": json.dumps(result.get("body"), ensure_ascii=False)[:4000] if result.get("body") is not None else None,
+            "ok": bool(result.get("ok")),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            save_tier2_decision(record)
+        except Exception:
+            existing = get_tier2_decision_by_idempotency(idempotency_key)
+            if existing:
+                return self._send_json(200, {"ok": True, "duplicate": True, "message": "Decision already submitted.", "result": existing})
+            return self._send_json(500, {"ok": False, "error": "Failed to save decision locally."})
+
+        log_audit("tier2_decision_submitted", actor=analyst, incident_id=incident_id, details={"decision": decision, "ok": result.get("ok"), "execution_id": result.get("execution_id")})
+        if result.get("execution_id"):
+            save_workflow_ref(incident_id, result.get("workflow_id"), result.get("execution_id"), "tier2_decision", "submitted", {"decision": decision})
+
+        safe_result = {
+            "ok": result.get("ok"),
+            "status_code": result.get("status_code"),
+            "execution_id": result.get("execution_id"),
+            "workflow_id": result.get("workflow_id"),
+            "webhook": "WF3 Tier 2 Decision Webhook",
+            "response": result.get("body"),
+            "error": result.get("error"),
+        }
+        status = 200 if result.get("ok") else 502
+        return self._send_json(status, {"ok": result.get("ok"), "result": safe_result, "message": "Decision submitted to WF3." if result.get("ok") else "Shuffle webhook call failed."})
+
+
+    def _handle_create_user(self, body, sess):
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        role = str(body.get("role") or "").strip().upper()
+        display_name = str(body.get("display_name") or username).strip()
+        if role not in ("TIER1_ANALYST","TIER2_ANALYST","ADMIN"):
+            return self._send_json(400, {"ok": False, "error": "Invalid role"})
+        if len(username) < 3:
+            return self._send_json(400, {"ok": False, "error": "Username must be at least 3 characters"})
+        if len(password) < 10 or not any(c.islower() for c in password) or not any(c.isupper() for c in password) or not any(c.isdigit() for c in password):
+            return self._send_json(400, {"ok": False, "error": "Password must be at least 10 chars and include upper/lowercase and a number"})
+        try:
+            if get_user_by_username(username):
+                return self._send_json(409, {"ok": False, "error": "Username already exists"})
+            uid = create_user(username, hash_password(password), role, display_name=display_name, created_by=(sess or {}).get("user"))
+            log_audit("user_created", actor=(sess or {}).get("user"), details={"username": username, "role": role, "id": uid})
+            return self._send_json(200, {"ok": True, "user": {"id": uid, "username": username, "role": role, "display_name": display_name}})
+        except Exception as e:
+            return self._send_json(500, {"ok": False, "error": "Failed to create user"})
+
+
+    def _handle_disable_user(self, user_id, body, sess):
+        # prevent disabling self or last admin
+        try:
+            users = list_users()
+            target = next((u for u in users if int(u.get("id")) == int(user_id)), None)
+            if not target:
+                return self._send_json(404, {"ok": False, "error": "User not found"})
+            if target.get("username") == (sess or {}).get("user"):
+                return self._send_json(400, {"ok": False, "error": "Cannot disable your own account"})
+            if target.get("role") == "ADMIN" and int(target.get("active") or 0) == 1 and count_active_admins() <= 1:
+                return self._send_json(400, {"ok": False, "error": "Cannot disable the last active admin"})
+            set_user_active(user_id, False)
+            log_audit("user_disabled", actor=(sess or {}).get("user"), details={"user_id": user_id, "username": target.get("username")})
+            return self._send_json(200, {"ok": True})
+        except Exception:
+            return self._send_json(500, {"ok": False, "error": "Failed to disable user"})
 
 
 def compute_counts(alerts):
@@ -646,6 +929,22 @@ def compute_counts(alerts):
         if "resolv" in st or "closed" in st:
             resolved += 1
     return {"total": total, "critical": sev["critical"], "high": sev["high"], "medium": sev["medium"], "low": sev["low"], "pending": pending, "escalated": escalated, "resolved": resolved}
+
+
+def compute_tier2_counts(cases):
+    total = len(cases)
+    pending = resolved = escalated = needs_info = 0
+    for c in cases:
+        st = str(c.get("status") or c.get("tier2_status") or "").upper()
+        if st == "UNDER_TIER2_REVIEW" or st == "PENDING_REVIEW":
+            pending += 1
+        if st == "TIER2_RESOLVED":
+            resolved += 1
+        if st == "TIER2_ACTION_REQUIRED":
+            escalated += 1
+        if st == "TIER2_PENDING_INFO":
+            needs_info += 1
+    return {"total": total, "pending": pending, "resolved": resolved, "escalated": escalated, "needs_info": needs_info}
 
 
 def build_timeline(incident_id, decisions, correlation):
@@ -710,9 +1009,20 @@ def build_timeline(incident_id, decisions, correlation):
     return stages
 
 
+def _ensure_admin_user_from_legacy(cfg):
+    # Backward-compatible migration: create ADMIN user row from legacy config if needed.
+    try:
+        if cfg.get("admin_initialized") and cfg.get("portal_admin_user") and cfg.get("portal_admin_password_hash"):
+            if not get_user_by_username(cfg.get("portal_admin_user")) and count_active_admins() == 0:
+                create_user(cfg["portal_admin_user"], cfg["portal_admin_password_hash"], "ADMIN", display_name=cfg.get("portal_admin_user"), created_by="legacy-migration")
+    except Exception:
+        pass
+
+
 def run():
     init_db()
     cfg = load_config()  # ensures data dir + config exist
+    _ensure_admin_user_from_legacy(cfg)
     host = os.environ.get("PORTAL_HOST", "127.0.0.1")
     port = int(os.environ.get("PORTAL_PORT", "8000"))
     mode = "LOCAL WORKSTATION" if host in ("127.0.0.1", "localhost", "::1") else "LAN HOSTING (explicit)"

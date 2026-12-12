@@ -284,3 +284,6 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
   .filters-bar { flex-direction: column; }
   .search-input { min-width: 0; width: 100%; }
 }
+
+/* Tier 2 / admin nav separator */
+.nav-sep { height: 1px; background: rgba(91,155,219,0.14); margin: 10px 8px; }
