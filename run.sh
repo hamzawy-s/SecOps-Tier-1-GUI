@@ -2,31 +2,35 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-HOST="${PORTAL_HOST:-127.0.0.1}"
-PORT="${PORTAL_PORT:-8000}"
+HOST="${PORTAL_HOST:-0.0.0.0}"
+PORT="${PORTAL_PORT:-3000}"
 
 echo "== SecOps Tier 1 GUI =="
-if [ ! -d ".venv" ]; then
-  echo "Virtual environment not found. Run ./install.sh first."
+
+# Prefer the project virtualenv. Fall back to the system interpreter when the
+# venv cannot be created on this host (some distros ship python3 without venv),
+# as long as the runtime dependencies are already importable.
+PYTHON_BIN=""
+if [ -x ".venv/bin/python" ] && .venv/bin/python -c 'import requests, cryptography' >/dev/null 2>&1; then
+  PYTHON_BIN=".venv/bin/python"
+elif python3 -c 'import requests, cryptography' >/dev/null 2>&1; then
+  PYTHON_BIN="python3"
+else
+  echo "Runtime dependencies are missing. Run ./install.sh first." >&2
   exit 1
 fi
-# shellcheck disable=SC1091
-source .venv/bin/activate
+echo "Using interpreter: ${PYTHON_BIN}"
 
-python - <<'PY'
-import importlib, sys
-for m in ["requests","cryptography"]:
-    try:
-        importlib.import_module(m)
-    except Exception:
-        print(f"Missing dependency: {m}. Run ./install.sh")
-        sys.exit(2)
-print("Dependencies OK.")
-PY
+# One-time account bootstrap. The script removes the protected bootstrap file
+# after success, so this is a no-op for normal starts.
+if [ -f "scripts/.bootstrap-users.json" ]; then
+  echo "Applying one-time account bootstrap..."
+  "$PYTHON_BIN" -u scripts/provision-users.py
+fi
 
-echo "Starting server on http://${HOST}:${PORT}"
+echo "Starting server on ${HOST}:${PORT}"
 if command -v xdg-open >/dev/null 2>&1; then
-  (sleep 1; xdg-open "http://${HOST}:${PORT}" >/dev/null 2>&1 || true) &
+  (sleep 1; xdg-open "http://127.0.0.1:${PORT}" >/dev/null 2>&1 || true) &
 fi
 export PORTAL_HOST="$HOST" PORTAL_PORT="$PORT"
-exec python -u backend/main.py
+exec "$PYTHON_BIN" -u backend/main.py

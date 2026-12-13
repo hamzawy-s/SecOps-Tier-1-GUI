@@ -1,5 +1,7 @@
 # Secrets / local runtime data (NEVER commit)
 .env
+scripts/.bootstrap-users.json
+scripts/.bootstrap-users*.json
 .env.*
 !.env.example
 data/

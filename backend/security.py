@@ -92,17 +92,24 @@ def _decrypt(token: str) -> str:
         return f.decrypt(token[len("enc:fernet:"):].encode("ascii")).decode("utf-8")
     if token.startswith("enc:v1:"):
         raw = base64.urlsafe_b64decode(token[len("enc:v1:"):].encode("ascii"))
-        raw_key = hashlib.sha256(key).digest()
         nonce, mac, ct = raw[:16], raw[16:48], raw[48:]
-        expected = hmac.new(raw_key, nonce + ct, hashlib.sha256).digest()
-        if not hmac.compare_digest(mac, expected):
-            raise ValueError("Config decryption failed")
-        stream = b""
-        counter = 0
-        while len(stream) < len(ct):
-            stream += hashlib.sha256(raw_key + nonce + counter.to_bytes(4, "big")).digest()
-            counter += 1
-        return bytes(a ^ b for a, b in zip(ct, stream)).decode("utf-8")
+        # Older portal releases used the raw key file bytes directly; newer
+        # releases derive a 32-byte key with SHA-256. Support both so existing
+        # encrypted secrets survive the data-directory migration.
+        candidates = [hashlib.sha256(key).digest()]
+        if len(key) == 32:
+            candidates.append(key)
+        for raw_key in candidates:
+            expected = hmac.new(raw_key, nonce + ct, hashlib.sha256).digest()
+            if not hmac.compare_digest(mac, expected):
+                continue
+            stream = b""
+            counter = 0
+            while len(stream) < len(ct):
+                stream += hashlib.sha256(raw_key + nonce + counter.to_bytes(4, "big")).digest()
+                counter += 1
+            return bytes(a ^ b for a, b in zip(ct, stream)).decode("utf-8")
+        raise ValueError("Config decryption failed")
     # unknown format
     return ""
 
@@ -288,9 +295,18 @@ SESSIONS = {}
 SESS_TTL = 8 * 3600
 
 
-def create_session(username: str, role: str = "ADMIN", user_id=None) -> str:
+def create_session(username: str, role: str = "ADMIN", user_id=None, display_name=None, email=None,
+                   must_change_password: bool = False) -> str:
     sid = secrets.token_urlsafe(32)
-    SESSIONS[sid] = {"user": username, "role": role, "user_id": user_id, "exp": time.time() + SESS_TTL}
+    SESSIONS[sid] = {
+        "user": username,
+        "role": role,
+        "user_id": user_id,
+        "display_name": display_name or username,
+        "email": email or "",
+        "must_change_password": bool(must_change_password),
+        "exp": time.time() + SESS_TTL,
+    }
     return sid
 
 

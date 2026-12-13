@@ -1,3 +1,4 @@
+/* Login-first experience: no setup wizard, no registration. */
 async function postJSON(url, data) {
   const res = await fetch(url, {
     method: 'POST',
@@ -8,46 +9,20 @@ async function postJSON(url, data) {
   return { ok: res.ok, status: res.status, json };
 }
 
-function redirectForRole(role) {
-  if (role === 'TIER2_ANALYST') return '/#tier2-overview';
-  return '/';
-}
-
 async function init() {
   try {
-    const res = await fetch('/api/auth/me', { headers: { 'Accept': 'application/json' }});
+    const res = await fetch('/api/auth/me', { headers: { 'Accept': 'application/json' }, cache: 'no-store' });
     const me = await res.json();
-    if (me.authenticated) { window.location.href = redirectForRole(me.role); return; }
-    if (!me.admin_initialized) {
-      document.getElementById('setupAdminBox').style.display = 'block';
-      document.getElementById('loginSubtitle').textContent = 'Create the local administrator account to begin setup.';
-    } else {
-      document.getElementById('loginForm').style.display = 'flex';
+    if (me.authenticated) {
+      window.location.href = me.must_change_password ? '/change-password.html' : (me.redirect || '/');
+      return;
     }
   } catch (e) {
-    document.getElementById('loginForm').style.display = 'flex';
+    /* Server unreachable: still show the sign-in form so the user gets feedback. */
   }
+  const form = document.getElementById('loginForm');
+  if (form) form.style.display = 'flex';
 }
-
-const setupForm = document.getElementById('setupForm');
-if (setupForm) setupForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const err = document.getElementById('setupError');
-  const btn = document.getElementById('setupBtn');
-  err.style.display = 'none';
-  btn.disabled = true; btn.textContent = 'Creating account...';
-  try {
-    const { ok, json } = await postJSON('/api/setup/admin', {
-      username: document.getElementById('setup_username').value.trim(),
-      password: document.getElementById('setup_password').value,
-      confirm_password: document.getElementById('setup_password2').value,
-    });
-    if (ok && json.ok) { window.location.href = '/'; return; }
-    err.textContent = json.error || 'Setup failed.'; err.style.display = 'block';
-  } catch (e) {
-    err.textContent = 'Could not reach the local portal server.'; err.style.display = 'block';
-  } finally { btn.disabled = false; btn.textContent = 'Create Administrator & Continue'; }
-});
 
 document.getElementById('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -62,7 +37,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       password: document.getElementById('password').value
     });
     if (ok && json.ok) {
-      window.location.href = '/';
+      window.location.href = json.must_change_password ? '/change-password.html' : (json.redirect || '/');
       return;
     }
     err.textContent = json.error || 'Sign-in failed.';

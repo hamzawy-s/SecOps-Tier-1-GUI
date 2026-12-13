@@ -13,7 +13,7 @@ chmod +x install.sh run.sh stop.sh
 ./install.sh
 ./run.sh
 ```
-4. Open http://127.0.0.1:8000
+4. Open http://127.0.0.1:3000
 
 ## Windows (10/11)
 1. Install Python 3.10+ (check "Add Python to PATH").
@@ -24,7 +24,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\setup.ps1
 .\run.ps1
 ```
-4. Open http://127.0.0.1:8000
+4. Open http://127.0.0.1:3000
 
 ## Local data location
 - Linux: `~/.local/share/secops-tier1-gui/`

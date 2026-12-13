@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "lab": {
+    "subnet": "192.168.1.0/24",
+    "interface": "ens33"
+  },
+  "discovery": {
+    "active_scan": true,
+    "ping_timeout_seconds": 1,
+    "scan_workers": 64,
+    "max_scan_hosts": 254
+  },
+  "services": {
+    "splunk": {
+      "mac": "00:0c:29:5d:d9:b2",
+      "ports": {
+        "api": 8089,
+        "hec": 8088,
+        "web": 8000
+      },
+      "tcp_check_ports": [8088, 8089],
+      "health": {
+        "api_path": "/services/server/info",
+        "hec_path": "/services/collector/health"
+      }
+    },
+    "shuffle": {
+      "mac": "00:0c:29:00:a3:a6",
+      "ports": {
+        "ui": 3001,
+        "api": 5001
+      },
+      "tcp_check_ports": [3001, 5001],
+      "api_base": "http://127.0.0.1:5001/api/v1"
+    }
+  },
+  "workflows": [
+    {
+      "key": "WF1",
+      "name": "WF1 - Splunk Alert Ingestion & Incident Publishing",
+      "id": "cc6a4b1f-bb6a-4cc0-85ae-45d6f4a492d2",
+      "enabled": true
+    },
+    {
+      "key": "WF2",
+      "name": "WF2 - Tier1 SOC Investigation & Decision Handling",
+      "id": "a162b03a-53c5-4fa0-835a-40e6912d3669",
+      "enabled": true
+    },
+    {
+      "key": "WF3",
+      "name": "WF3 - Tier2 SOC Investigation & Escalation Handling",
+      "id": "c8e8df0b-adcf-4c6f-95b5-c1784e177808",
+      "enabled": true
+    }
+  ],
+  "config_targets": {
+    "shuffle_env": {
+      "enabled": true,
+      "path": "~/Shuffle/.env",
+      "label": "Shuffle .env",
+      "keys": {
+        "SSO_REDIRECT_URL": {"service": "shuffle", "type": "url"},
+        "BASE_URL": {"service": "shuffle", "type": "url", "internal_only": true},
+        "OUTER_HOSTNAME": {"service": "shuffle", "type": "host", "internal_only": true}
+      }
+    },
+    "json_configs": [
+      {
+        "enabled": true,
+        "path": "~/soc-analyst-portal/data/config.json",
+        "label": "SOC Analyst Portal data/config.json (legacy copy)",
+        "keys": {
+          "splunk_server": {"service": "splunk", "type": "host"},
+          "splunk_hec_url": {"service": "splunk", "type": "url"},
+          "shuffle_base_url": {"service": "shuffle", "type": "url"}
+        }
+      },
+      {
+        "enabled": true,
+        "path": "~/.local/share/secops-tier1-gui/config.json",
+        "label": "SecOps Tier 1 GUI data/config.json",
+        "keys": {
+          "splunk_server": {"service": "splunk", "type": "host"},
+          "splunk_hec_url": {"service": "splunk", "type": "url"},
+          "shuffle_base_url": {"service": "shuffle", "type": "url"}
+        }
+      }
+    ],
+    "text_configs": [
+      {
+        "enabled": true,
+        "required": false,
+        "path": "/opt/splunk/etc/system/local/savedsearches.conf",
+        "label": "Splunk saved searches (system/local)",
+        "service": "shuffle",
+        "read_only": true,
+        "patterns": [
+          "^(\\s*action\\.webhook\\.param\\.url\\s*=\\s*)(\\S+)(\\s*)$"
+        ]
+      },
+      {
+        "enabled": true,
+        "required": false,
+        "path": "/opt/splunk/etc/apps/search/local/savedsearches.conf",
+        "label": "Splunk saved searches (search/local)",
+        "service": "shuffle",
+        "read_only": true,
+        "patterns": [
+          "^(\\s*action\\.webhook\\.param\\.url\\s*=\\s*)(\\S+)(\\s*)$"
+        ]
+      },
+      {
+        "enabled": true,
+        "required": false,
+        "path": "/opt/splunk/etc/system/local/alert_actions.conf",
+        "label": "Splunk alert actions (system/local)",
+        "service": "shuffle",
+        "read_only": true,
+        "patterns": [
+          "^(\\s*param\\.url\\s*=\\s*)(\\S+)(\\s*)$"
+        ]
+      }
+    ]
+  },
+  "internal_hosts": [
+    "shuffle-backend",
+    "shuffle-frontend",
+    "shuffle-orborus",
+    "shuffle-opensearch",
+    "shuffle-security",
+    "shuffle-cache",
+    "backend",
+    "frontend",
+    "localhost",
+    "127.0.0.1",
+    "::1"
+  ],
+  "auth": {
+    "shuffle_api_key_env": "SHUFFLE_API_KEY",
+    "shuffle_api_key_file": "~/.config/soc-lab-updater/shuffle_api_key",
+    "use_portal_credentials_for_splunk": true,
+    "splunk_username_env": "SPLUNK_USERNAME",
+    "splunk_password_env": "SPLUNK_PASSWORD",
+    "splunk_token_env": "SPLUNK_TOKEN",
+    "splunk_hec_token_env": "SPLUNK_HEC_TOKEN"
+  },
+  "audit": {
+    "splunk_saved_searches": true
+  },
+  "backup_dir": "~/.local/state/soc-lab-address-updater/backups",
+  "redact_keys": [
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "credential"
+  ]
+}

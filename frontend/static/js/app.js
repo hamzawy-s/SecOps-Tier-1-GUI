@@ -402,27 +402,37 @@ async function init() {
   try {
     const me = await apiGet('/api/auth/me');
     state.me = me.json;
-    const u = $('userName'); if (u) u.textContent = (state.me && state.me.user) || 'Analyst';
-    const av = document.querySelector('.user-avatar'); if (av) av.textContent = ((state.me && state.me.user) || 'A')[0].toUpperCase();
     if (state.me && state.me.authenticated === false) { window.location.href = '/'; return; }
-    applyRoleNav();
-    await refreshStatus();
-    const configured = !!(state.me && state.me.configured);
-    const adminInitialized = ('admin_initialized' in (state.me || {})) ? !!state.me.admin_initialized : true;
-    if (adminInitialized === false) { window.location.href = '/'; return; }
-    fillSetupForm();
-    const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+    if (state.me && state.me.must_change_password) { window.location.href = '/change-password.html'; return; }
 
+    const role = (state.me && state.me.role) || 'TIER1_ANALYST';
+    const display = (state.me && (state.me.display_name || state.me.user)) || 'Analyst';
+    const u = $('userName'); if (u) u.textContent = display;
+    const ur = $('userRole'); if (ur) ur.textContent = role.replace('_', ' ');
+    const av = document.querySelector('.user-avatar'); if (av) av.textContent = display[0].toUpperCase();
+
+    applyRoleNav();
+
+    // Never request Tier 1 connection data from a Tier 2 session.
+    if (role === 'TIER1_ANALYST' || role === 'ADMIN') {
+      await refreshStatus();
+      fillSetupForm();
+    } else {
+      const ep = $('envPillText'); if (ep) ep.textContent = 'Signed in';
+      const ditems = qsa('#badgeSplunk, #badgeShuffle');
+      ditems.forEach(el => { const dot = el.querySelector('.dot'); if (dot) dot.className = 'dot dot-muted'; });
+    }
+
+    const configured = !!(state.me && state.me.configured);
     if (!configured) {
+      // No first-run setup wizard: the administrator configures connections from Settings.
       if (role === 'ADMIN') {
-        $('setupWizard').style.display = 'flex';
-        qsa('.page-section').forEach(s => { if (s.id !== 'setupWizard') s.style.display = 'none'; });
-        $('pageTitle').textContent = 'Connection Setup';
-        $('pageEyebrow').textContent = 'First-time setup';
-        $('setupMessage').textContent = 'Enter your Splunk and Shuffle connection details, test both connections, then save.';
+        showPage('settings');
+        toast('Connections are not configured yet. Complete them here.', 'warn');
       } else {
-        $('pageTitle').textContent = 'Awaiting Setup';
-        toast('Portal is not configured yet. Ask an administrator to complete setup.', 'warn');
+        $('pageTitle').textContent = 'Awaiting Configuration';
+        $('pageEyebrow').textContent = 'Security Operations';
+        toast('The portal is not configured yet. Ask an administrator to complete connection settings.', 'warn');
       }
       return;
     }
@@ -443,6 +453,8 @@ async function init() {
     if (role === 'ADMIN') { loadTier2Cases().catch(()=>{}); }
   } catch (e) {
     console.error(e);
+  } finally {
+    document.body.classList.remove('app-loading');
   }
 }
 
@@ -701,39 +713,42 @@ async function submitTier2Decision() {
 async function loadUsers() {
   const tbody = $('usersBody');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">Loading users...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Loading users...</td></tr>';
   try {
     const { ok, json } = await apiGet('/api/admin/users');
-    if (!ok || !json.ok) { tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${esc(json.error||'Failed to load users')}</td></tr>`; return; }
+    if (!ok || !json.ok) { tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${esc(json.error||'Failed to load users')}</td></tr>`; return; }
     const users = json.users || [];
-    if (!users.length) { tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No users found.</td></tr>'; return; }
+    if (!users.length) { tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">No users found.</td></tr>'; return; }
     tbody.innerHTML = users.map(u => `
       <tr>
         <td>${esc(u.id)}</td>
         <td>${esc(u.username)}</td>
+        <td>${esc(u.display_name || '—')}</td>
+        <td>${esc(u.email || '—')}</td>
         <td>${esc(u.role)}</td>
         <td>${u.active ? '<span class="status-pill pill-ok">Active</span>' : '<span class="status-pill pill-muted">Disabled</span>'}</td>
-        <td>${esc(fmtTime(u.created_at))}</td>
+        <td>${u.must_change_password ? '<span class="status-pill pill-warn">Temporary</span>' : '<span class="status-pill pill-ok">Set</span>'}</td>
         <td>${u.active ? `<button class="btn btn-ghost btn-small" data-disable-user="${esc(u.id)}">Disable</button>` : '—'}</td>
       </tr>`).join('');
     tbody.querySelectorAll('[data-disable-user]').forEach(btn => btn.addEventListener('click', () => disableUser(btn.dataset.disableUser)));
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Error: ${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Error: ${esc(e.message)}</td></tr>`;
   }
 }
 
 async function createUser() {
   const username = $('newUserName').value.trim();
   const display_name = $('newUserDisplay').value.trim();
+  const email = $('newUserEmail') ? $('newUserEmail').value.trim() : '';
   const role = $('newUserRole').value;
   const password = $('newUserPassword').value;
   const res = $('createUserResult');
   res.className='test-result'; res.textContent='Creating user...';
   try {
-    const { ok, json } = await apiPost('/api/admin/users', { username, display_name, role, password });
+    const { ok, json } = await apiPost('/api/admin/users', { username, display_name, email, role, password });
     if (ok && json.ok) {
-      res.className='test-result ok'; res.textContent = `User created: ${json.user.username} (${json.user.role})`;
-      $('newUserName').value=''; $('newUserDisplay').value=''; $('newUserPassword').value='';
+      res.className='test-result ok'; res.textContent = `User created: ${json.user.username} (${json.user.role}). Temporary password must be changed at first login.`;
+      $('newUserName').value=''; $('newUserDisplay').value=''; if ($('newUserEmail')) $('newUserEmail').value=''; $('newUserPassword').value='';
       toast('User created.', 'ok');
       await loadUsers();
     } else {
@@ -1321,16 +1336,7 @@ async function saveFromSettings() {
 document.addEventListener('DOMContentLoaded', () => {
   // nav
   qsa('.nav-item').forEach(btn => btn.addEventListener('click', () => {
-    const page = btn.dataset.page;
-    if (!state.me || !state.me.configured) {
-      // allow settings page only after setup? keep wizard
-      if (page === 'settings') { showPage('settings'); return; }
-      $('setupWizard').style.display = 'flex';
-      qsa('.page-section').forEach(s => { if (s.id !== 'setupWizard') s.style.display = 'none'; });
-      $('pageTitle').textContent = 'Connection Setup';
-      return;
-    }
-    showPage(page);
+    showPage(btn.dataset.page);
   }));
 
   const byId = (id) => $(id);

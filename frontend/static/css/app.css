@@ -287,3 +287,16 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 
 /* Tier 2 / admin nav separator */
 .nav-sep { height: 1px; background: rgba(91,155,219,0.14); margin: 10px 8px; }
+
+/* Login-first init: avoid flashing unauthorized navigation/pages before role is known */
+body.app-loading .app-shell { visibility: hidden; }
+.user-role {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6B7C90;
+  background: rgba(91,155,219,0.10);
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-left: 6px;
+}

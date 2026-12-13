@@ -17,15 +17,26 @@ PY
 
 if [ ! -d ".venv" ]; then
   echo "Creating virtual environment..."
-  python3 -m venv .venv
+  python3 -m venv .venv || true
 fi
-# shellcheck disable=SC1091
-source .venv/bin/activate
-python -m pip install --upgrade pip >/dev/null
-python -m pip install -r requirements.txt
+
+# Use the venv when it is functional; otherwise fall back to the system
+# interpreter if the runtime dependencies are already present.
+PYTHON_BIN=""
+if [ -x ".venv/bin/python" ] && .venv/bin/python -c 'import pip' >/dev/null 2>&1; then
+  PYTHON_BIN=".venv/bin/python"
+  "$PYTHON_BIN" -m pip install --upgrade pip >/dev/null
+  "$PYTHON_BIN" -m pip install -r requirements.txt
+elif python3 -c 'import requests, cryptography' >/dev/null 2>&1; then
+  echo "Virtual environment unavailable; using system Python with existing dependencies."
+  PYTHON_BIN="python3"
+else
+  echo "ERROR: Could not create a working virtual environment. Install python3-venv and re-run." >&2
+  exit 1
+fi
 
 # Initialize local data dir (OS user data dir by default)
-python - <<'PY'
+"$PYTHON_BIN" - <<'PY'
 from backend.security import ensure_data_dir, load_config, DATA_DIR
 from backend.database.database import init_db
 ensure_data_dir()
@@ -34,6 +45,10 @@ init_db()
 print('Local data dir:', DATA_DIR)
 PY
 
-chmod 700 .venv 2>/dev/null || true
+[ "$PYTHON_BIN" = ".venv/bin/python" ] && chmod 700 .venv 2>/dev/null || true
+if [ -f "scripts/.bootstrap-users.json" ]; then
+  echo "Applying one-time account bootstrap..."
+  "$PYTHON_BIN" -u scripts/provision-users.py
+fi
 echo "Installation complete."
-echo "Run: ./run.sh"
+echo "Run: PORTAL_HOST=0.0.0.0 PORTAL_PORT=3000 ./run.sh"

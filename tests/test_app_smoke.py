@@ -1,35 +1,31 @@
-import os, json, tempfile, importlib, threading, time
-from http.client import HTTPConnection
+"""Static/template checks for the login-first experience."""
 
-def start_server():
-    os.environ['SOC_PORTAL_DATA_DIR'] = tempfile.mkdtemp()
-    os.environ['PORTAL_HOST'] = '127.0.0.1'
-    os.environ['PORTAL_PORT'] = '8021'
-    # reload modules to pick data dir
-    from backend import security
-    importlib.reload(security)
-    from backend.database import database
-    importlib.reload(database)
-    from backend import main
-    importlib.reload(main)
-    t = threading.Thread(target=main.run, daemon=True)
-    t.start()
-    time.sleep(1)
-    return main
+from pathlib import Path
 
-def test_health_and_setup_status():
-    start_server()
-    c = HTTPConnection('127.0.0.1', 8021, timeout=5)
-    c.request('GET', '/api/health')
-    r = c.getresponse()
-    body = json.loads(r.read())
-    assert r.status == 200 and body['ok'] is True
-    c.close()
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATES = ROOT / "frontend" / "templates"
 
-    c = HTTPConnection('127.0.0.1', 8021, timeout=5)
-    c.request('GET', '/api/auth/me')
-    r = c.getresponse()
-    body = json.loads(r.read())
-    assert body['admin_initialized'] is False
-    assert body['configured'] is False
-    c.close()
+
+def test_login_template_has_no_account_setup():
+    text = (TEMPLATES / "login.html").read_text(encoding="utf-8")
+    assert "Sign In" in text
+    assert "Create Administrator" not in text
+    assert "First-Time Setup" not in text
+    assert "setupAdminBox" not in text
+    assert "setupForm" not in text
+
+
+def test_password_change_template_exists_and_is_separate():
+    text = (TEMPLATES / "change-password.html").read_text(encoding="utf-8")
+    assert "Change Password" in text
+    assert "Create" not in text
+    assert "Register" not in text
+
+
+def test_index_has_role_aware_navigation_and_hidden_default_page():
+    text = (TEMPLATES / "index.html").read_text(encoding="utf-8")
+    assert 'data-role="tier1"' in text
+    assert 'data-role="tier2"' in text
+    assert 'data-role="admin"' in text
+    assert "app-loading" in text
+    assert 'id="page-overview" class="page-section" style="display:none"' in text

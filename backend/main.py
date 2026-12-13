@@ -19,6 +19,7 @@ from backend.database.database import (
     save_decision, get_decision_by_idempotency, list_decisions,
     list_workflow_refs, save_workflow_ref,
     create_user, get_user_by_username, list_users, count_active_admins, set_user_active,
+    set_user_password,
     save_tier2_decision, get_tier2_decision_by_idempotency, list_tier2_decisions,
 )
 from backend.integrations import splunk as splunk_int
@@ -27,6 +28,16 @@ from backend.integrations import shuffle as shuffle_int
 FRONTEND = BASE / "frontend"
 TEMPLATES = FRONTEND / "templates"
 STATIC = FRONTEND / "static"
+
+TIER1_ROLES = {"TIER1_ANALYST", "ADMIN"}
+TIER2_ROLES = {"TIER2_ANALYST", "ADMIN"}
+ADMIN_ROLES = {"ADMIN"}
+ROLE_HOME = {
+    "TIER1_ANALYST": "/#overview",
+    "TIER2_ANALYST": "/#tier2-overview",
+    "ADMIN": "/#overview",
+}
+LEGACY_ROLE = "ADMIN"
 
 
 def json_bytes(obj):
@@ -116,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _require_auth_api(self, roles=None):
+    def _require_auth_api(self, roles=None, allow_password_change_pending=False):
         sid = self._get_cookie("portal_session")
         sess = get_session(sid)
         if not sess:
@@ -124,7 +135,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         # Backward compat: legacy sessions (pre-RBAC) were admin-only.
         if not sess.get("role"):
-            sess["role"] = "ADMIN"
+            sess["role"] = LEGACY_ROLE
+        if sess.get("must_change_password") and not allow_password_change_pending:
+            self._send_json(403, {"error": "Password change required", "password_change_required": True})
+            return None
         if roles:
             role = (sess or {}).get("role")
             if role not in roles:
@@ -134,7 +148,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _user_display(self):
         sess = get_session(self._get_cookie("portal_session")) or {}
-        return sess.get("user")
+        return sess.get("display_name") or sess.get("user")
+
+    def _redirect(self, location: str, status: int = 303):
+        body = b""
+        self.send_response(status)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
     def _require_csrf(self):
         # Simple CSRF: require custom header for state-changing requests
@@ -168,10 +190,31 @@ class Handler(BaseHTTPRequestHandler):
             rel = path[len("/static/"):]
             return self._send_file((STATIC / rel).resolve())
 
-        # Pages
+        # Pages (login-first: no protected page is served without a valid session)
+        if path in ("/login", "/login.html"):
+            if get_session(self._get_cookie("portal_session")):
+                return self._redirect("/")
+            return self._serve_page("login.html")
+        if path in ("/change-password", "/change-password.html"):
+            sess = get_session(self._get_cookie("portal_session"))
+            if not sess:
+                return self._redirect("/")
+            return self._serve_page("change-password.html")
         if path == "/" or path == "/index.html":
+            sess = get_session(self._get_cookie("portal_session"))
+            if not sess:
+                return self._serve_page("login.html")
+            if sess.get("must_change_password"):
+                return self._redirect("/change-password.html")
             return self._serve_page("index.html")
         if path == "/settings":
+            sess = get_session(self._get_cookie("portal_session"))
+            if not sess:
+                return self._serve_page("login.html")
+            if sess.get("must_change_password"):
+                return self._redirect("/change-password.html")
+            if sess.get("role") != "ADMIN":
+                return self._redirect("/")
             return self._serve_page("settings.html")
 
         # API
@@ -200,28 +243,29 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- API GET ---
     def _handle_api_get(self, path, qs):
-        # login status
+        # Legacy first-run setup endpoints are intentionally gone.
+        if path.startswith("/api/setup/"):
+            return self._send_json(404, {"error": "Not found"})
+        # login status (safe for unauthenticated clients; no protected data)
         if path == "/api/auth/me":
             sess = get_session(self._get_cookie("portal_session"))
             cfg = load_config()
+            role = (sess or {}).get("role")
             return self._send_json(200, {
                 "authenticated": bool(sess),
                 "user": (sess or {}).get("user"),
-                "role": (sess or {}).get("role"),
+                "display_name": (sess or {}).get("display_name") or (sess or {}).get("user"),
+                "email": (sess or {}).get("email"),
+                "role": role,
+                "must_change_password": bool((sess or {}).get("must_change_password")),
+                "redirect": ROLE_HOME.get(role, "/"),
                 "configured": bool(cfg.get("configured")),
-                "admin_initialized": bool(cfg.get("admin_initialized")),
-                "setup_complete": bool(cfg.get("setup_complete")),
             })
 
-        # first-launch setup endpoint (no auth, only when not initialized)
-        if path == "/api/setup/status":
-            cfg = load_config()
-            return self._send_json(200, {"ok": True, "admin_initialized": bool(cfg.get("admin_initialized")), "configured": bool(cfg.get("configured"))})
-
         # role-aware gating
-        tier1_roles = {"TIER1_ANALYST", "ADMIN"}
-        tier2_roles = {"TIER2_ANALYST", "ADMIN"}
-        admin_roles = {"ADMIN"}
+        tier1_roles = TIER1_ROLES
+        tier2_roles = TIER2_ROLES
+        admin_roles = ADMIN_ROLES
 
         # Tier 2 read-only APIs
         if path == "/api/tier2/cases":
@@ -506,10 +550,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- API POST ---
     def _handle_api_post(self, path):
+        # Legacy first-run setup endpoints are intentionally gone.
+        if path.startswith("/api/setup/"):
+            return self._send_json(404, {"error": "Not found"})
         if path == "/api/auth/login":
             return self._handle_login()
-        if path == "/api/setup/admin":
-            return self._handle_setup_admin()
+        if path == "/api/auth/change-password":
+            return self._handle_change_password()
         if path == "/api/auth/logout":
             if not self._require_csrf():
                 return
@@ -570,8 +617,6 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return self._send_json(400, {"ok": False, "error": "Invalid JSON"})
         cfg = load_config()
-        if not cfg.get("admin_initialized"):
-            return self._send_json(403, {"ok": False, "error": "Initial administrator setup is required.", "setup_required": True})
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
 
@@ -582,64 +627,99 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             user = None
         if user and int(user.get("active") or 0) == 1 and verify_password(password, user.get("password_hash") or ""):
-            sid = create_session(user["username"], role=user.get("role") or "TIER1_ANALYST", user_id=user.get("id"))
+            role = user.get("role") or "TIER1_ANALYST"
+            must_change = bool(user.get("must_change_password"))
+            sid = create_session(
+                user["username"], role=role, user_id=user.get("id"),
+                display_name=user.get("display_name"), email=user.get("email"),
+                must_change_password=must_change,
+            )
             self._extra_headers = []
             self._set_cookie("portal_session", sid)
-            log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": user.get("role")})
-            return self._send_json(200, {"ok": True, "user": user["username"], "role": user.get("role")})
+            log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": role})
+            return self._send_json(200, {
+                "ok": True,
+                "user": user["username"],
+                "display_name": user.get("display_name") or user["username"],
+                "role": role,
+                "must_change_password": must_change,
+                "redirect": "/change-password.html" if must_change else ROLE_HOME.get(role, "/"),
+            })
 
-        # Backward-compatible legacy admin login (config-based) -> ADMIN
+        # Legacy config-based admin login is only a bridge for databases that have
+        # no RBAC user row at all. Once a row exists it is the sole source of truth,
+        # so rotating a password can never leave the old one usable here.
         stored = cfg.get("portal_admin_password_hash") or ""
-        if username and username == cfg.get("portal_admin_user") and verify_password(password, stored):
-            # ensure migrated user row exists
+        user_exists = False
+        try:
+            user_exists = bool(username) and bool(get_user_by_username(username))
+        except Exception:
+            user_exists = False
+        if not user_exists and username and username == cfg.get("portal_admin_user") and verify_password(password, stored):
+            existing = None
             try:
-                if not get_user_by_username(username):
-                    create_user(username, stored, "ADMIN", display_name=username, created_by="legacy-login-migration")
+                create_user(username, stored, "ADMIN", display_name=username, created_by="legacy-login-migration")
+                existing = get_user_by_username(username)
             except Exception:
-                pass
-            sid = create_session(username, role="ADMIN", user_id=None)
+                existing = None
+            must_change = bool((existing or {}).get("must_change_password"))
+            sid = create_session(
+                username, role="ADMIN", user_id=(existing or {}).get("id"),
+                display_name=(existing or {}).get("display_name") or username,
+                email=(existing or {}).get("email"),
+                must_change_password=must_change,
+            )
             self._extra_headers = []
             self._set_cookie("portal_session", sid)
             log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": "ADMIN", "legacy": True})
-            return self._send_json(200, {"ok": True, "user": username, "role": "ADMIN"})
+            return self._send_json(200, {
+                "ok": True, "user": username, "display_name": username, "role": "ADMIN",
+                "must_change_password": must_change,
+                "redirect": "/change-password.html" if must_change else ROLE_HOME["ADMIN"],
+            })
 
         log_audit("login_failed", actor=username, details={"remote": self.client_address[0]})
+        # Deliberately generic: never reveal whether the username or password was wrong.
         return self._send_json(401, {"ok": False, "error": "Invalid username or password"})
 
-    def _handle_setup_admin(self):
-        cfg = load_config()
-        if cfg.get("admin_initialized"):
-            return self._send_json(403, {"ok": False, "error": "Administrator already initialized. Please sign in."})
+    def _handle_change_password(self):
+        if not self._require_csrf():
+            return
+        sess = self._require_auth_api(allow_password_change_pending=True)
+        if not sess:
+            return
         body = parse_json_body(self)
         if body is None:
             return self._send_json(400, {"ok": False, "error": "Invalid JSON"})
-        username = str(body.get("username") or "").strip()
-        password = str(body.get("password") or "")
+        current = str(body.get("current_password") or "")
+        new = str(body.get("new_password") or "")
         confirm = str(body.get("confirm_password") or "")
-        if len(username) < 3:
-            return self._send_json(400, {"ok": False, "error": "Username must be at least 3 characters."})
-        if password != confirm:
-            return self._send_json(400, {"ok": False, "error": "Passwords do not match."})
-        # basic strength policy
-        if len(password) < 10 or not any(c.islower() for c in password) or not any(c.isupper() for c in password) or not any(c.isdigit() for c in password):
+        if new != confirm:
+            return self._send_json(400, {"ok": False, "error": "New passwords do not match."})
+        if len(new) < 10 or not any(c.islower() for c in new) or not any(c.isupper() for c in new) or not any(c.isdigit() for c in new):
             return self._send_json(400, {"ok": False, "error": "Password must be at least 10 characters and include upper/lowercase letters and a number."})
-        pwd_hash = hash_password(password)
-        cfg["portal_admin_user"] = username
-        cfg["portal_admin_password_hash"] = pwd_hash
-        cfg["portal_admin_password"] = ""
-        cfg["admin_initialized"] = True
-        save_config(cfg)
-        # create ADMIN user record (RBAC)
-        try:
-            if not get_user_by_username(username):
-                create_user(username, pwd_hash, "ADMIN", display_name=username, created_by="initial-setup")
-        except Exception:
-            pass
-        log_audit("admin_initialized", actor=username, details={"remote": self.client_address[0]})
-        sid = create_session(username, role="ADMIN")
-        self._extra_headers = []
-        self._set_cookie("portal_session", sid)
-        return self._send_json(200, {"ok": True, "user": username, "role": "ADMIN", "admin_initialized": True})
+        user = get_user_by_username(sess.get("user"))
+        if not user or not verify_password(current, user.get("password_hash") or ""):
+            return self._send_json(403, {"ok": False, "error": "Current password is incorrect."})
+        if new == current:
+            return self._send_json(400, {"ok": False, "error": "New password must differ from the current password."})
+        new_hash = hash_password(new)
+        set_user_password(user["id"], new_hash, must_change_password=False)
+        # Keep the legacy config mirror in sync for the Admin account so no code
+        # path can fall back to a stale credential.
+        if (sess.get("role") or user.get("role")) == "ADMIN":
+            try:
+                cfg = load_config()
+                cfg["portal_admin_user"] = user["username"]
+                cfg["portal_admin_password_hash"] = new_hash
+                cfg["portal_admin_password"] = ""
+                save_config(cfg)
+            except Exception:
+                pass
+        sess["must_change_password"] = False
+        log_audit("password_changed", actor=sess.get("user"), details={"remote": self.client_address[0]})
+        role = sess.get("role") or user.get("role") or "TIER1_ANALYST"
+        return self._send_json(200, {"ok": True, "role": role, "redirect": ROLE_HOME.get(role, "/")})
 
     def _handle_test_connections(self, body):
         cfg = load_config()
@@ -700,12 +780,19 @@ class Handler(BaseHTTPRequestHandler):
                     # empty means clear only if explicitly intended; treat empty as unchanged for safety
                     continue
             new_cfg[k] = v
-        # admin password change (optional)
+        # admin password change (optional) - update the real RBAC user row, not just legacy config
         if incoming.get("portal_admin_password") and incoming.get("portal_admin_password") != "__UNCHANGED__":
             pw = str(incoming.get("portal_admin_password"))
             if len(pw) < 10 or not any(c.islower() for c in pw) or not any(c.isupper() for c in pw) or not any(c.isdigit() for c in pw):
                 return self._send_json(400, {"ok": False, "error": "New password must be at least 10 characters and include upper/lowercase letters and a number."})
-            new_cfg["portal_admin_password_hash"] = hash_password(pw)
+            new_hash = hash_password(pw)
+            sess = get_session(self._get_cookie("portal_session")) or {}
+            actor_user = get_user_by_username(sess.get("user"))
+            if not actor_user or actor_user.get("role") != "ADMIN":
+                return self._send_json(403, {"ok": False, "error": "Forbidden"})
+            set_user_password(actor_user["id"], new_hash, must_change_password=False)
+            new_cfg["portal_admin_user"] = actor_user["username"]
+            new_cfg["portal_admin_password_hash"] = new_hash
             new_cfg["portal_admin_password"] = ""
         # basic validation
         if new_cfg.get("splunk_scheme") not in ("https", "http"):
@@ -880,6 +967,7 @@ class Handler(BaseHTTPRequestHandler):
         password = str(body.get("password") or "")
         role = str(body.get("role") or "").strip().upper()
         display_name = str(body.get("display_name") or username).strip()
+        email = str(body.get("email") or "").strip() or None
         if role not in ("TIER1_ANALYST","TIER2_ANALYST","ADMIN"):
             return self._send_json(400, {"ok": False, "error": "Invalid role"})
         if len(username) < 3:
@@ -889,10 +977,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if get_user_by_username(username):
                 return self._send_json(409, {"ok": False, "error": "Username already exists"})
-            uid = create_user(username, hash_password(password), role, display_name=display_name, created_by=(sess or {}).get("user"))
+            # Admin-set passwords are temporary and must be changed at first login.
+            uid = create_user(
+                username, hash_password(password), role, display_name=display_name,
+                created_by=(sess or {}).get("user"), email=email, must_change_password=True,
+            )
             log_audit("user_created", actor=(sess or {}).get("user"), details={"username": username, "role": role, "id": uid})
-            return self._send_json(200, {"ok": True, "user": {"id": uid, "username": username, "role": role, "display_name": display_name}})
-        except Exception as e:
+            return self._send_json(200, {"ok": True, "user": {"id": uid, "username": username, "role": role, "display_name": display_name, "email": email, "must_change_password": True}})
+        except Exception:
             return self._send_json(500, {"ok": False, "error": "Failed to create user"})
 
 
@@ -1014,22 +1106,49 @@ def _ensure_admin_user_from_legacy(cfg):
     try:
         if cfg.get("admin_initialized") and cfg.get("portal_admin_user") and cfg.get("portal_admin_password_hash"):
             if not get_user_by_username(cfg.get("portal_admin_user")) and count_active_admins() == 0:
-                create_user(cfg["portal_admin_user"], cfg["portal_admin_password_hash"], "ADMIN", display_name=cfg.get("portal_admin_user"), created_by="legacy-migration")
+                create_user(
+                    cfg["portal_admin_user"], cfg["portal_admin_password_hash"], "ADMIN",
+                    display_name=cfg.get("portal_admin_user"), created_by="legacy-migration",
+                    email="admin@example.test",
+                )
     except Exception:
         pass
+
+
+def _detect_lan_ip():
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        # UDP connect performs no network traffic; it selects the outbound interface.
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        return ip if ip and not ip.startswith("127.") else None
+    except Exception:
+        return None
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
 
 
 def run():
     init_db()
     cfg = load_config()  # ensures data dir + config exist
     _ensure_admin_user_from_legacy(cfg)
-    host = os.environ.get("PORTAL_HOST", "127.0.0.1")
-    port = int(os.environ.get("PORTAL_PORT", "8000"))
-    mode = "LOCAL WORKSTATION" if host in ("127.0.0.1", "localhost", "::1") else "LAN HOSTING (explicit)"
+    host = os.environ.get("PORTAL_HOST", "0.0.0.0")
+    port = int(os.environ.get("PORTAL_PORT", "3000"))
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
     server = ThreadingHTTPServer((host, port), Handler)
-    print(f"SecOps Tier 1 GUI running ({mode}) at http://{host}:{port}")
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        print("WARNING: LAN hosting mode enabled. Ensure firewall/VPN controls and trusted network only.")
+    lan_ip = None if is_loopback else _detect_lan_ip()
+    print(f"SecOps Tier 1 GUI running ({'LOCAL WORKSTATION' if is_loopback else 'LAN HOSTING'})")
+    print(f"  Local: http://127.0.0.1:{port}")
+    if lan_ip:
+        print(f"  LAN:   http://{lan_ip}:{port}")
+    elif not is_loopback:
+        print("  LAN:   unable to detect this host's LAN IPv4 address automatically")
+    if not is_loopback:
+        print("WARNING: LAN hosting enabled. Use only on a trusted lab network and keep the host firewall enabled.")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

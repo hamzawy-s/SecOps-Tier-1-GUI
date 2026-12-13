@@ -16,6 +16,13 @@ def get_conn():
     return conn
 
 
+def _ensure_column(cur, table: str, column: str, decl: str):
+    """Add a column to an existing table when it is missing (non-destructive)."""
+    existing = {row[1] for row in cur.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in existing:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def init_db():
     with _lock:
         conn = get_conn()
@@ -71,9 +78,22 @@ def init_db():
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL,
             display_name TEXT,
+            email TEXT,
             active INTEGER NOT NULL DEFAULT 1,
+            must_change_password INTEGER NOT NULL DEFAULT 0,
+            password_changed_at TEXT,
             created_at TEXT NOT NULL,
             created_by TEXT
+        )""")
+        # Idempotent schema upgrade for databases created before these columns existed.
+        _ensure_column(cur, "users", "email", "TEXT")
+        _ensure_column(cur, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(cur, "users", "password_changed_at", "TEXT")
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS provisioning_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )""")
         cur.execute("""
         CREATE TABLE IF NOT EXISTS tier2_decision_submissions (
@@ -175,7 +195,52 @@ def list_workflow_refs(incident_id: str):
 VALID_ROLES = {"TIER1_ANALYST", "TIER2_ANALYST", "ADMIN"}
 
 
-def create_user(username, password_hash, role, display_name=None, created_by=None):
+def create_user(username, password_hash, role, display_name=None, created_by=None, email=None, must_change_password=False, password_changed_at=None):
+    init_db()
+    role = str(role or "").strip().upper()
+    if role not in VALID_ROLES:
+        raise ValueError("Invalid role")
+    username = str(username or "").strip()
+    if len(username) < 3:
+        raise ValueError("Username too short")
+    email = (str(email).strip() if email else None) or None
+    with _lock:
+        conn = get_conn()
+        cur = conn.execute("""
+            INSERT INTO users(username, password_hash, role, display_name, email, active,
+                              must_change_password, password_changed_at, created_at, created_by)
+            VALUES(?,?,?,?,?,1,?,?,?,?)
+        """, (
+            username, password_hash, role, (display_name or username).strip(), email,
+            1 if must_change_password else 0, password_changed_at,
+            datetime.now(timezone.utc).isoformat(), created_by,
+        ))
+        conn.commit()
+        rid = cur.lastrowid
+        conn.close()
+        return rid
+
+
+def get_user_by_id(user_id):
+    init_db()
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM users WHERE id=?", (int(user_id),)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def list_admins(include_inactive=True):
+    init_db()
+    conn = get_conn()
+    sql = "SELECT * FROM users WHERE role='ADMIN'"
+    if not include_inactive:
+        sql += " AND active=1"
+    rows = conn.execute(sql + " ORDER BY id ASC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def update_user_identity(user_id, username, role, display_name, email):
     init_db()
     role = str(role or "").strip().upper()
     if role not in VALID_ROLES:
@@ -185,14 +250,59 @@ def create_user(username, password_hash, role, display_name=None, created_by=Non
         raise ValueError("Username too short")
     with _lock:
         conn = get_conn()
-        cur = conn.execute("""
-            INSERT INTO users(username, password_hash, role, display_name, active, created_at, created_by)
-            VALUES(?,?,?,?,1,?,?)
-        """, (username, password_hash, role, (display_name or username).strip(), datetime.now(timezone.utc).isoformat(), created_by))
+        conn.execute(
+            "UPDATE users SET username=?, role=?, display_name=?, email=? WHERE id=?",
+            (username, role, (display_name or username).strip(), (str(email).strip() if email else None) or None, int(user_id)),
+        )
         conn.commit()
-        rid = cur.lastrowid
         conn.close()
-        return rid
+
+
+def set_user_password(user_id, password_hash, must_change_password=False):
+    init_db()
+    with _lock:
+        conn = get_conn()
+        conn.execute(
+            "UPDATE users SET password_hash=?, must_change_password=?, password_changed_at=? WHERE id=?",
+            (
+                password_hash,
+                1 if must_change_password else 0,
+                None if must_change_password else datetime.now(timezone.utc).isoformat(),
+                int(user_id),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+
+def set_must_change_password(user_id, required: bool):
+    init_db()
+    with _lock:
+        conn = get_conn()
+        conn.execute("UPDATE users SET must_change_password=? WHERE id=?", (1 if required else 0, int(user_id)))
+        conn.commit()
+        conn.close()
+
+
+def get_provisioning_state(key: str):
+    init_db()
+    conn = get_conn()
+    row = conn.execute("SELECT value FROM provisioning_state WHERE key=?", (str(key),)).fetchone()
+    conn.close()
+    return row["value"] if row else None
+
+
+def set_provisioning_state(key: str, value: str):
+    init_db()
+    with _lock:
+        conn = get_conn()
+        conn.execute(
+            "INSERT INTO provisioning_state(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (str(key), str(value), datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+        conn.close()
 
 
 def get_user_by_username(username):
@@ -206,7 +316,10 @@ def get_user_by_username(username):
 def list_users():
     init_db()
     conn = get_conn()
-    rows = conn.execute("SELECT id, username, role, display_name, active, created_at, created_by FROM users ORDER BY id ASC").fetchall()
+    rows = conn.execute(
+        "SELECT id, username, role, display_name, email, active, must_change_password, "
+        "password_changed_at, created_at, created_by FROM users ORDER BY id ASC"
+    ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 

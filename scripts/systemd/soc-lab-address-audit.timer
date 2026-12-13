@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily SOC lab address audit (dry-run)
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=SOC lab address audit (dry-run, no writes)
+Documentation=file:%h/SecOps-Tier-1-GUI/scripts/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/SecOps-Tier-1-GUI
+ExecStart=/usr/bin/env python3 %h/SecOps-Tier-1-GUI/scripts/update-lab-addresses.py --dry-run --non-interactive
+StandardOutput=journal
+StandardError=journal
+Nice=10
+
+[Install]
+WantedBy=default.target

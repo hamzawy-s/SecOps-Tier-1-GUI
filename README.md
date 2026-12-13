@@ -29,13 +29,11 @@ The portal integrates with:
 
 ## Key Features
 
-### A. Initial Setup Wizard (first launch)
-- Create a local portal administrator account (first-run admin setup).
-- Configure Splunk connection (server/port/protocol/auth, query/time range, TLS option).
-- Configure Shuffle connection (API base URL + Personal API key).
-- Enter server addresses and credentials manually through the web interface.
-- Test Splunk connection, test Shuffle connection, or test all connections.
-- Save configuration securely on the local workstation (server-side).
+### A. Sign-in and Account Provisioning
+- Login-first portal: unauthenticated visitors see the sign-in page only (no public registration, no in-app admin creation).
+- Accounts are provisioned out-of-band by the SOC administrator (`aya` = Tier 1, `anas` = Tier 2, `admin` = Administrator).
+- Initial passwords are temporary and must be changed at first sign-in.
+- Administrators can manage users and configure Splunk/Shuffle connections afterwards.
 
 ### B. Dashboard (Overview)
 - Alert/incident overview cards and severity statistics.
@@ -113,8 +111,8 @@ The UI shows **confirmed workflow states** where evidence is available (for exam
 ## Getting Started as a Tier 1 Analyst
 
 1. **Launch the application** (see Installation below).
-2. **Create the local portal administrator** on first launch.
-3. Open the **Connections & Settings / setup wizard**.
+2. **Sign in** with your assigned account. Change the temporary password when prompted.
+3. An administrator opens **Connections & Settings** and configures Splunk/Shuffle if needed.
 4. Enter the **Splunk server address** and **Splunk Management API** credentials (or bearer token, if used).
 5. Enter the **Shuffle API address** (base URL) and **Personal API Key**.
 6. **Test** Splunk and Shuffle connections (individually or together).
@@ -149,14 +147,16 @@ git clone https://github.com/hamzawy-s/SecOps-Tier-1-GUI.git
 cd SecOps-Tier-1-GUI
 chmod +x install.sh run.sh stop.sh
 ./install.sh
-./run.sh
+PORTAL_HOST=0.0.0.0 PORTAL_PORT=3000 ./run.sh
 ```
 
-Open the application:
+Open the application locally:
 
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1:3000
 ```
+
+The startup banner prints the workstation's actual LAN IPv4 (for example `http://192.168.1.11:3000`). Analysts on the lab LAN use that address.
 
 Stop the app:
 
@@ -177,7 +177,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 Open the application:
 
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1:3000
 ```
 
 Stop the app:
@@ -188,14 +188,14 @@ Stop the app:
 
 ### Notes
 - `install.sh` / `setup.ps1` create a local `.venv`, install dependencies from `requirements.txt`, and initialize the local data directory/database.
-- `run.sh` / `run.ps1` start the local web server (default `127.0.0.1:8000`).
-- The default bind is local-only. If you explicitly set `PORTAL_HOST` to a non-localhost address, the server starts in LAN-hosting mode (see Security).
+- `run.sh` / `run.ps1` start the local web server (Linux default `0.0.0.0:3000`, LAN hosting).
+- The Linux default exposes the portal to the lab LAN. Bind to `127.0.0.1` with `PORTAL_HOST` for a single-workstation deployment (see Security).
 
 ---
 
 ## Splunk and Shuffle Configuration
 
-All connection details are entered through the application interface (setup wizard / Connections & Settings). **Do not hardcode credentials in source files.**
+All connection details are entered through **Connections & Settings** by an administrator (no first-run account wizard). **Do not hardcode credentials in source files.**
 
 ### Splunk (Management API) – required for alert retrieval
 - **Default port:** `8089`
@@ -264,7 +264,7 @@ The following controls are implemented in the current source code (see also `SEC
 - **CSRF protection:** state-changing API requests require `X-Requested-With: XMLHttpRequest`.
 - **Decision idempotency:** decision submissions use an idempotency key and are deduplicated server-side.
 - **Secret redaction in logs:** known secret values are redacted from request log messages.
-- **Localhost default bind:** default run mode binds to `127.0.0.1` (local workstation mode). This is **not** a hardened shared-network deployment mode.
+- **LAN default bind:** `run.sh` defaults to `0.0.0.0:3000` so analysts on the lab LAN can reach the portal. Keep the host firewall enabled and use only a trusted lab network.
 
 > If you expose the app beyond localhost (`PORTAL_HOST` / LAN hosting), you are responsible for network controls (firewall/VPN/trusted LAN) and deployment hardening.
 
