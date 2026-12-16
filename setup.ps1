@@ -1,4 +1,5 @@
 $ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
 Write-Host "== SecOps Tier 1 GUI Installer (Windows) =="
 
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
@@ -14,15 +15,14 @@ if (-not (Test-Path ".venv")) {
 }
 
 .\.venv\Scripts\Activate.ps1
+$env:SOC_PORTAL_DATA_DIR = if ($env:SOC_PORTAL_DATA_DIR) { $env:SOC_PORTAL_DATA_DIR } else { Join-Path $HOME ".soc_portal_gui" }
 python -m pip install --upgrade pip | Out-Null
 python -m pip install -r requirements.txt
 
-python - <<'PY'
-from backend.security import ensure_data_dir, load_config, DATA_DIR
-from backend.database.database import init_db
-ensure_data_dir(); load_config(); init_db()
-print('Local data dir:', DATA_DIR)
-PY
+python -c "from backend.security import ensure_data_dir, load_config, DATA_DIR; from backend.database.database import init_db; ensure_data_dir(); load_config(); init_db(); print('Local data dir:', DATA_DIR)"
+if ($LASTEXITCODE -ne 0) {
+  throw "Application data initialization failed."
+}
 
 Write-Host "Installation complete."
 Write-Host "Run: .\run.ps1"

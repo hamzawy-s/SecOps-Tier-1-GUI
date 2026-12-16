@@ -66,15 +66,68 @@ def _validate_spec(raw: dict) -> AccountSpec:
     return AccountSpec(username, display_name, email, role, password, bool(raw.get("temporary", True)))
 
 
+
+def _validate_windows_bootstrap_acl(path: Path) -> None:
+    import subprocess
+
+    if not path.is_file() or path.is_symlink():
+        raise ProvisionError("invalid bootstrap file")
+
+    ps = r"""
+$ErrorActionPreference = 'Stop'
+$p = $env:SOC_BOOTSTRAP_ACL_PATH
+$a = Get-Acl -LiteralPath $p
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$allowed = @($me, 'S-1-5-18', 'S-1-5-32-544')
+$owner = ([Security.Principal.NTAccount]::new($a.Owner)).Translate(
+    [Security.Principal.SecurityIdentifier]
+).Value
+if ($allowed -notcontains $owner) { exit 10 }
+$currentAllowed = $false
+foreach ($entry in $a.Access) {
+    if ($entry.AccessControlType -ne 'Allow') { continue }
+    $sid = $entry.IdentityReference.Translate(
+        [Security.Principal.SecurityIdentifier]
+    ).Value
+    if ($allowed -notcontains $sid) { exit 11 }
+    if ($sid -eq $me) { $currentAllowed = $true }
+}
+if (-not $currentAllowed) { exit 12 }
+exit 0
+"""
+
+    import os
+    env = os.environ.copy()
+    env["SOC_BOOTSTRAP_ACL_PATH"] = str(path.resolve())
+
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20
+        )
+    except Exception as exc:
+        raise ProvisionError("Windows ACL verification unavailable") from exc
+
+    if result.returncode != 0:
+        raise ProvisionError(
+            "Bootstrap ACL is not private. Allow only current user, SYSTEM and Administrators."
+        )
+
 def load_bootstrap(path: Path) -> list[AccountSpec]:
     if not path.exists():
         raise ProvisionError(f"bootstrap file not found: {path}")
-    st = path.stat()
-    if st.st_mode & 0o077:
-        raise ProvisionError(
-            f"bootstrap file {path} is too permissive (mode {oct(st.st_mode & 0o777)}); "
-            "run: chmod 600 <file>"
-        )
+    if os.name == "nt":
+        _validate_windows_bootstrap_acl(path)
+    else:
+        st = path.stat()
+        if st.st_mode & 0o077:
+            raise ProvisionError(
+                f"bootstrap file {path} is too permissive (mode {oct(st.st_mode & 0o777)}); "
+                "run: chmod 600 <file>"
+            )
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:

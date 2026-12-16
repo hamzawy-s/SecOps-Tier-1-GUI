@@ -106,6 +106,17 @@ The UI shows **confirmed workflow states** where evidence is available (for exam
 - Save local portal access settings (admin username/password change).
 - View local decision/audit records stored by the portal (local decision history and tracked workflow references).
 
+### I. Tier 3 Incident Command (Administrator)
+The existing `ADMIN` role also provides the Tier 3 SOC-lead workspace; no new role or changes to WF1/WF2/WF3 are required.
+
+- **Explicit WF3 intake:** an administrator starts a sync. Only WF3 execution records whose status is `TIER2_ACTION_REQUIRED`, with a valid execution and incident reference, are imported. Cases are stored locally and duplicate executions are skipped. A Shuffle/WF3 connection failure is reported; existing cases remain available.
+- **Investigation workspace:** lifecycle transitions, assignment, append-only notes, evidence references, IOC tracking, MITRE ATT&CK mappings, root-cause analysis, remediation verification, and generated incident reports.
+- **Threat hunts:** saved Splunk searches run on the server using configured Splunk credentials. Searches are bounded to 90 days and 100 results, require an `index=` or `sourcetype=` scope, and reject destructive SPL commands.
+- **Response governance:** high-impact actions require approval by a different administrator. The portal records proposals, approvals, and analyst-entered execution/rollback evidence; **it never executes endpoint isolation, blocking, account changes, or other response commands**.
+- **Operations:** severity-based acknowledgement/containment/resolution SLA targets, audit history, and case metrics are local to the portal database.
+
+Tier 3 data is not inferred when source records are missing. The workspace identifies unavailable Tier 1/2 or original-alert context. Live WF3 intake depends on Shuffle returning the expected execution fields; no workflow-side changes are made by this module.
+
 ---
 
 ## Getting Started as a Tier 1 Analyst
@@ -147,7 +158,7 @@ git clone https://github.com/hamzawy-s/SecOps-Tier-1-GUI.git
 cd SecOps-Tier-1-GUI
 chmod +x install.sh run.sh stop.sh
 ./install.sh
-PORTAL_HOST=0.0.0.0 PORTAL_PORT=3000 ./run.sh
+./run.sh
 ```
 
 Open the application locally:
@@ -156,7 +167,7 @@ Open the application locally:
 http://127.0.0.1:3000
 ```
 
-The startup banner prints the workstation's actual LAN IPv4 (for example `http://192.168.1.11:3000`). Analysts on the lab LAN use that address.
+The portal binds to `127.0.0.1:3000` and is intended for local workstation use.
 
 Stop the app:
 
@@ -180,6 +191,8 @@ Open the application:
 http://127.0.0.1:3000
 ```
 
+After signing in as an `ADMIN`, configure Splunk and Shuffle from **Connections & Settings**. Use **Tier 3 Dashboard → Sync eligible WF3 escalations** to import only eligible `TIER2_ACTION_REQUIRED` executions. The Tier 3 workspace and its API are administrator-only.
+
 Stop the app:
 
 ```powershell
@@ -187,9 +200,10 @@ Stop the app:
 ```
 
 ### Notes
-- `install.sh` / `setup.ps1` create a local `.venv`, install dependencies from `requirements.txt`, and initialize the local data directory/database.
-- `run.sh` / `run.ps1` start the local web server (Linux default `0.0.0.0:3000`, LAN hosting).
-- The Linux default exposes the portal to the lab LAN. Bind to `127.0.0.1` with `PORTAL_HOST` for a single-workstation deployment (see Security).
+- `install.sh` / `setup.ps1` create a local `.venv`, install dependencies from `requirements.txt`, and initialize the local data directory/database. On Windows the default data directory is `%USERPROFILE%\.soc_portal_gui`.
+- `run.ps1` prefers `%LOCALAPPDATA%\SecOps-Tier1-GUI-venv` when present, then falls back to the project `.venv`. Set `SOC_PORTAL_DATA_DIR` before launch to override the default data path.
+- `run.sh` / `run.ps1` start the local web server on `127.0.0.1:3000`.
+- The application refuses non-loopback HTTP binds. For remote access, place a TLS-terminating reverse proxy in front of the loopback server and set `PORTAL_COOKIE_SECURE=1`.
 
 ---
 
@@ -264,9 +278,9 @@ The following controls are implemented in the current source code (see also `SEC
 - **CSRF protection:** state-changing API requests require `X-Requested-With: XMLHttpRequest`.
 - **Decision idempotency:** decision submissions use an idempotency key and are deduplicated server-side.
 - **Secret redaction in logs:** known secret values are redacted from request log messages.
-- **LAN default bind:** `run.sh` defaults to `0.0.0.0:3000` so analysts on the lab LAN can reach the portal. Keep the host firewall enabled and use only a trusted lab network.
+- **Local-only HTTP:** The application binds to loopback by default and rejects non-loopback HTTP binds. Use a TLS-terminating reverse proxy for remote access, keep the backend bound to loopback, and set `PORTAL_COOKIE_SECURE=1`.
 
-> If you expose the app beyond localhost (`PORTAL_HOST` / LAN hosting), you are responsible for network controls (firewall/VPN/trusted LAN) and deployment hardening.
+> Do not expose the built-in HTTP server directly to a network.
 
 ---
 

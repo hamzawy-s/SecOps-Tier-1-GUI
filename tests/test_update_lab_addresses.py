@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import stat
 import sys
 import tempfile
@@ -226,13 +227,14 @@ class TestConfigFiles(unittest.TestCase):
     def test_env_file_updates_only_target_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             env_path = Path(tmp) / ".env"
-            env_path.write_text(
-                "# comment\n"
-                "BASE_URL=http://shuffle-backend:5001\n"
-                "OUTER_HOSTNAME=shuffle-backend\n"
-                'SSO_REDIRECT_URL="http://192.168.1.6:3001"\n'
-                "UNRELATED=keep-me\n",
-                encoding="utf-8",
+            env_path.write_bytes(
+                (
+                    "# comment\n"
+                    "BASE_URL=http://shuffle-backend:5001\n"
+                    "OUTER_HOSTNAME=shuffle-backend\n"
+                    'SSO_REDIRECT_URL="http://192.168.1.6:3001"\n'
+                    "UNRELATED=keep-me\n"
+                ).encode("utf-8")
             )
             env_path.chmod(0o640)
             spec = {
@@ -247,7 +249,10 @@ class TestConfigFiles(unittest.TestCase):
             )
 
             self.assertTrue(plan.exists)
-            self.assertEqual(plan.mode, 0o640)
+            if os.name != "nt":
+                self.assertEqual(plan.mode, 0o640)
+            else:
+                self.assertEqual(plan.mode, stat.S_IMODE(env_path.stat().st_mode))
             self.assertEqual(len(plan.updates), 1)
             self.assertEqual(plan.updates[0].path, "SSO_REDIRECT_URL")
             self.assertIn('SSO_REDIRECT_URL="http://192.168.1.11:3001"', plan.updated_text)
@@ -257,13 +262,14 @@ class TestConfigFiles(unittest.TestCase):
 
             updater.atomic_write(env_path, plan.updated_bytes, plan.mode)
             updater.verify_file_plan(plan)
-            self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o640)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o640)
 
     def test_internal_only_key_with_lan_ip_is_reviewed_not_rewritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             env_path = Path(tmp) / ".env"
             original = "BASE_URL=http://192.168.1.121:5001\n"
-            env_path.write_text(original, encoding="utf-8")
+            env_path.write_bytes(original.encode("utf-8"))
             spec = {
                 "keys": {
                     "BASE_URL": {"service": "shuffle", "type": "url", "internal_only": True}
@@ -330,7 +336,8 @@ class TestConfigFiles(unittest.TestCase):
 
             updater.restore_file_entry(entry)
             self.assertEqual(target.read_bytes(), original)
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
     def test_parse_env_values_handles_quotes_and_comments(self):
         text = (

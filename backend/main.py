@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
+import sqlite3
 import sys
-import traceback
+import threading
+import time
 import mimetypes
+import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, unquote, urlparse
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -18,12 +22,15 @@ from backend.database.database import (
     init_db, log_audit,
     save_decision, get_decision_by_idempotency, list_decisions,
     list_workflow_refs, save_workflow_ref,
-    create_user, get_user_by_username, list_users, count_active_admins, set_user_active,
+    create_user, get_user_by_id, get_user_by_username, list_users, count_active_admins, set_user_active,
     set_user_password,
     save_tier2_decision, get_tier2_decision_by_idempotency, list_tier2_decisions,
+    VALID_ROLES,
 )
 from backend.integrations import splunk as splunk_int
 from backend.integrations import shuffle as shuffle_int
+from backend.services import tier3 as tier3_service
+from backend.database import tier3 as tier3_db
 
 FRONTEND = BASE / "frontend"
 TEMPLATES = FRONTEND / "templates"
@@ -38,6 +45,152 @@ ROLE_HOME = {
     "ADMIN": "/#overview",
 }
 LEGACY_ROLE = "ADMIN"
+ALERT_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_FAILURE_WINDOW = 15 * 60
+LOGIN_LOCKOUT_SECONDS = 60
+MAX_LOGIN_TRACKED_ADDRESSES = 1024
+_LOGIN_ATTEMPTS = {}
+_LOGIN_BLOCKED_UNTIL = {}
+_LOGIN_ATTEMPT_LOCK = threading.Lock()
+
+
+def _normalize_host(value):
+    try:
+        parsed = urlparse("//" + str(value or ""))
+        if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+            return None
+        if parsed.port is not None and not 1 <= parsed.port <= 65535:
+            return None
+        hostname = parsed.hostname
+    except ValueError:
+        return None
+    return hostname.rstrip(".").lower() if hostname else None
+
+
+def _normalize_origin(value):
+    try:
+        parsed = urlparse(str(value or ""))
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname
+        if (
+            scheme not in ("http", "https")
+            or not hostname
+            or parsed.username
+            or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        port = parsed.port
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        elif not 1 <= port <= 65535:
+            return None
+    except ValueError:
+        return None
+    return scheme, hostname.rstrip(".").lower(), port
+
+
+def _allowed_request_hosts():
+    hosts = {"localhost", "127.0.0.1", "::1"}
+    configured = os.environ.get("PORTAL_ALLOWED_HOSTS", "")
+    hosts.update(
+        hostname
+        for hostname in (_normalize_host(item.strip()) for item in configured.split(","))
+        if hostname
+    )
+    return hosts
+
+
+def _allowed_request_origins():
+    try:
+        port = int(os.environ.get("PORTAL_PORT", "3000"))
+    except ValueError:
+        port = 3000
+    origins = {
+        _normalize_origin(f"http://127.0.0.1:{port}"),
+        _normalize_origin(f"http://localhost:{port}"),
+    }
+    configured = os.environ.get("PORTAL_ALLOWED_ORIGINS", "")
+    origins.update(
+        origin
+        for origin in (_normalize_origin(item.strip()) for item in configured.split(","))
+        if origin
+    )
+    return origins
+
+
+def _prune_login_attempts(now):
+    for address, attempts in list(_LOGIN_ATTEMPTS.items()):
+        recent = [at for at in attempts if now - at < LOGIN_FAILURE_WINDOW]
+        if recent:
+            _LOGIN_ATTEMPTS[address] = recent
+        else:
+            _LOGIN_ATTEMPTS.pop(address, None)
+    for address, blocked_until in list(_LOGIN_BLOCKED_UNTIL.items()):
+        if blocked_until <= now:
+            _LOGIN_BLOCKED_UNTIL.pop(address, None)
+    while len(_LOGIN_ATTEMPTS) + len(_LOGIN_BLOCKED_UNTIL) > MAX_LOGIN_TRACKED_ADDRESSES:
+        candidates = set(_LOGIN_ATTEMPTS) | set(_LOGIN_BLOCKED_UNTIL)
+        oldest = min(
+            candidates,
+            key=lambda address: max(
+                _LOGIN_ATTEMPTS.get(address, [0])[-1],
+                _LOGIN_BLOCKED_UNTIL.get(address, 0),
+            ),
+        )
+        _LOGIN_ATTEMPTS.pop(oldest, None)
+        _LOGIN_BLOCKED_UNTIL.pop(oldest, None)
+
+
+def _login_retry_after(address):
+    now = time.monotonic()
+    with _LOGIN_ATTEMPT_LOCK:
+        _prune_login_attempts(now)
+        return max(0, int(_LOGIN_BLOCKED_UNTIL.get(address, 0) - now + 0.999))
+
+
+def _record_login_failure(address):
+    now = time.monotonic()
+    with _LOGIN_ATTEMPT_LOCK:
+        _prune_login_attempts(now)
+        attempts = _LOGIN_ATTEMPTS.setdefault(address, [])
+        attempts.append(now)
+        if len(attempts) >= LOGIN_FAILURE_LIMIT:
+            _LOGIN_BLOCKED_UNTIL[address] = now + LOGIN_LOCKOUT_SECONDS
+            _LOGIN_ATTEMPTS.pop(address, None)
+
+
+def _clear_login_failures(address):
+    with _LOGIN_ATTEMPT_LOCK:
+        _LOGIN_ATTEMPTS.pop(address, None)
+        _LOGIN_BLOCKED_UNTIL.pop(address, None)
+
+
+def _is_loopback_host(host):
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return address.version == 4 and address.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_allowed_insecure_lan_bind(host):
+    if os.environ.get("PORTAL_ALLOW_INSECURE_LAN") != "1":
+        return False
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ipaddress.AddressValueError:
+        return False
+    return any(
+        address in ipaddress.ip_network(network)
+        for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    )
 
 
 def json_bytes(obj):
@@ -65,6 +218,18 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "SOCPortal/1.0"
     sys_version = ""
 
+    def _validate_host_and_origin(self):
+        host = _normalize_host(self.headers.get("Host"))
+        if not host or host not in _allowed_request_hosts():
+            self._send_json(421, {"error": "Host not allowed"})
+            return False
+
+        origin = self.headers.get("Origin")
+        if origin is not None and _normalize_origin(origin) not in _allowed_request_origins():
+            self._send_json(403, {"error": "Origin not allowed"})
+            return False
+        return True
+
     def _get_cookie(self, name):
         cookie = self.headers.get("Cookie") or ""
         for part in cookie.split(";"):
@@ -76,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _set_cookie(self, name, value, attrs="Path=/; HttpOnly; SameSite=Lax"):
+        if os.environ.get("PORTAL_COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes", "on"):
+            attrs += "; Secure"
         self._extra_headers.append(("Set-Cookie", f"{name}={value}; {attrs}"))
 
     def _send(self, status, body: bytes, content_type="application/json; charset=utf-8", extra_headers=None):
@@ -127,15 +294,41 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _require_auth_api(self, roles=None, allow_password_change_pending=False):
+    def _current_session(self):
         sid = self._get_cookie("portal_session")
         sess = get_session(sid)
         if not sess:
-            self._send_json(401, {"error": "Authentication required"})
             return None
-        # Backward compat: legacy sessions (pre-RBAC) were admin-only.
         if not sess.get("role"):
             sess["role"] = LEGACY_ROLE
+        try:
+            user_id = sess.get("user_id")
+            user = get_user_by_id(user_id) if user_id else get_user_by_username(sess.get("user"))
+        except sqlite3.Error as exc:
+            sys.stderr.write(f"[{datetime.now().isoformat()}] Session validation failed: {type(exc).__name__}\n")
+            self._send_json(503, {"error": "Authentication service temporarily unavailable"})
+            return False
+        if (
+            not user
+            or int(user.get("active") or 0) != 1
+            or user.get("role") != sess.get("role")
+            or user.get("password_changed_at") != sess.get("password_changed_at")
+        ):
+            clear_session(sid)
+            return None
+        sess["user"] = user.get("username")
+        sess["display_name"] = user.get("display_name") or user.get("username")
+        sess["email"] = user.get("email") or ""
+        sess["must_change_password"] = bool(user.get("must_change_password"))
+        return sess
+
+    def _require_auth_api(self, roles=None, allow_password_change_pending=False):
+        sess = self._current_session()
+        if sess is False:
+            return None
+        if not sess:
+            self._send_json(401, {"error": "Authentication required"})
+            return None
         if sess.get("must_change_password") and not allow_password_change_pending:
             self._send_json(403, {"error": "Password change required", "password_change_required": True})
             return None
@@ -147,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
         return sess
 
     def _user_display(self):
-        sess = get_session(self._get_cookie("portal_session")) or {}
+        sess = self._current_session() or {}
         return sess.get("display_name") or sess.get("user")
 
     def _redirect(self, location: str, status: int = 303):
@@ -177,6 +370,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._extra_headers = []
+        if not self._validate_host_and_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
@@ -192,23 +387,32 @@ class Handler(BaseHTTPRequestHandler):
 
         # Pages (login-first: no protected page is served without a valid session)
         if path in ("/login", "/login.html"):
-            if get_session(self._get_cookie("portal_session")):
+            sess = self._current_session()
+            if sess is False:
+                return
+            if sess:
                 return self._redirect("/")
             return self._serve_page("login.html")
         if path in ("/change-password", "/change-password.html"):
-            sess = get_session(self._get_cookie("portal_session"))
+            sess = self._current_session()
+            if sess is False:
+                return
             if not sess:
                 return self._redirect("/")
             return self._serve_page("change-password.html")
         if path == "/" or path == "/index.html":
-            sess = get_session(self._get_cookie("portal_session"))
+            sess = self._current_session()
+            if sess is False:
+                return
             if not sess:
                 return self._serve_page("login.html")
             if sess.get("must_change_password"):
                 return self._redirect("/change-password.html")
             return self._serve_page("index.html")
         if path == "/settings":
-            sess = get_session(self._get_cookie("portal_session"))
+            sess = self._current_session()
+            if sess is False:
+                return
             if not sess:
                 return self._serve_page("login.html")
             if sess.get("must_change_password"):
@@ -227,7 +431,9 @@ class Handler(BaseHTTPRequestHandler):
         p = TEMPLATES / name
         if not p.exists():
             return self._send_html(404, "<h1>Not found</h1>")
-        sess = get_session(self._get_cookie("portal_session"))
+        sess = self._current_session()
+        if sess is False:
+            return
         if not sess:
             login = TEMPLATES / "login.html"
             return self._send_html(200, login.read_text())
@@ -235,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._extra_headers = []
+        if not self._validate_host_and_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if path.startswith("/api/"):
@@ -248,7 +456,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(404, {"error": "Not found"})
         # login status (safe for unauthenticated clients; no protected data)
         if path == "/api/auth/me":
-            sess = get_session(self._get_cookie("portal_session"))
+            sess = self._current_session()
+            if sess is False:
+                return
             cfg = load_config()
             role = (sess or {}).get("role")
             return self._send_json(200, {
@@ -266,6 +476,12 @@ class Handler(BaseHTTPRequestHandler):
         tier1_roles = TIER1_ROLES
         tier2_roles = TIER2_ROLES
         admin_roles = ADMIN_ROLES
+
+        if path == "/api/tier3" or path.startswith("/api/tier3/"):
+            sess = self._require_auth_api(roles=admin_roles)
+            if not sess:
+                return
+            return self._handle_tier3_get(path, qs)
 
         # Tier 2 read-only APIs
         if path == "/api/tier2/cases":
@@ -388,8 +604,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": False, "error": "Splunk management API is not configured. Open Connections & Settings and provide Splunk credentials.", "alerts": [], "counts": {}})
             earliest = (qs.get("earliest") or [cfg.get("splunk_time_earliest","-7d")])[0]
             latest = (qs.get("latest") or ["now"])[0]
-            q = (qs.get("q") or [None])[0]
-            res = splunk_int.get_alerts(cfg, query=q, earliest=earliest, latest=latest, max_count=200)
+            res = splunk_int.get_alerts(cfg, earliest=earliest, latest=latest, max_count=200)
             if not res.get("ok"):
                 res["alerts"] = res.get("alerts", [])
                 res["counts"] = {}
@@ -420,6 +635,8 @@ class Handler(BaseHTTPRequestHandler):
             earliest = (qs.get("earliest") or ["-7d"])[0]
             latest = (qs.get("latest") or ["now"])[0]
             incident_filter = (qs.get("incident_id") or [None])[0]
+            if incident_filter and not ALERT_ID_PATTERN.fullmatch(incident_filter):
+                return self._send_json(400, {"ok": False, "error": "Invalid incident ID"})
             res = splunk_int.get_review_queue_incidents(cfg, earliest=earliest, latest=latest, count=200, incident_id=incident_filter)
             if not res.get("ok"):
                 res["alerts"] = res.get("alerts", [])
@@ -468,24 +685,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True, "alerts": enriched, "counts": counts, "query_used": res.get("query_used"), "source": "splunk_wf1_published_incidents"})
 
         if path.startswith("/api/alerts/"):
-            alert_id = path.split("/", 3)[3]
-            return self._handle_get_alert_detail(alert_id, qs)
+            alert_id = unquote(path.split("/", 3)[3])
+            if not ALERT_ID_PATTERN.fullmatch(alert_id):
+                return self._send_json(400, {"ok": False, "error": "Invalid alert ID"})
+            return self._handle_get_alert_detail(alert_id)
 
         if path == "/api/incidents":
             # alias to alerts
             return self._handle_api_get("/api/alerts", qs)
 
         if path.startswith("/api/incidents/") and path.endswith("/timeline"):
-            incident_id = path.split("/")[3]
+            incident_id = unquote(path.split("/")[3])
             return self._handle_timeline(incident_id)
 
         if path.startswith("/api/workflows/") and path.endswith("/status"):
-            incident_id = path.split("/")[3]
+            incident_id = unquote(path.split("/")[3])
             return self._handle_timeline(incident_id)
 
         return self._send_json(404, {"error": "Not found"})
 
-    def _handle_get_alert_detail(self, alert_id, qs):
+    def _handle_get_alert_detail(self, alert_id):
         cfg = load_config()
         if not (cfg.get("splunk_username") or cfg.get("splunk_token")):
             return self._send_json(200, {"ok": False, "error": "Splunk not configured"})
@@ -499,6 +718,8 @@ class Handler(BaseHTTPRequestHandler):
                     break
         # fallback: targeted search (raw detections)
         if not alert and alert_id:
+            if not ALERT_ID_PATTERN.fullmatch(alert_id):
+                return self._send_json(400, {"ok": False, "error": "Invalid alert ID"})
             q = f'search (index=* (incident_id="{alert_id}" OR "{alert_id}")) NOT source="shuffle:wf1" NOT sourcetype="shuffle:soc:incident" | head 10'
             r2 = splunk_int.get_alerts(cfg, query=q, earliest="-30d", latest="now", max_count=10)
             if r2.get("ok") and r2.get("alerts"):
@@ -575,6 +796,12 @@ class Handler(BaseHTTPRequestHandler):
         body = parse_json_body(self)
         if body is None:
             return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+        if path == "/api/tier3" or path.startswith("/api/tier3/"):
+            if sess.get("role") not in ADMIN_ROLES:
+                return self._send_json(403, {"ok": False, "error": "Forbidden"})
+            if not isinstance(body, dict):
+                return self._send_json(400, {"ok": False, "error": "Request body must be a JSON object"})
+            return self._handle_tier3_post(path, body, sess)
 
         if path == "/api/connections/test":
             if sess.get("role") != "ADMIN":
@@ -587,13 +814,17 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/incidents/") and path.endswith("/decision"):
             if sess.get("role") not in ("TIER1_ANALYST","ADMIN"):
                 return self._send_json(403, {"error": "Forbidden"})
-            incident_id = path.split("/")[3]
+            incident_id = unquote(path.split("/")[3])
+            if not ALERT_ID_PATTERN.fullmatch(incident_id):
+                return self._send_json(400, {"ok": False, "error": "Invalid incident ID"})
             return self._handle_submit_decision(incident_id, body, sess)
 
         if path.startswith("/api/tier2/cases/") and path.endswith("/decision"):
             if sess.get("role") not in ("TIER2_ANALYST","ADMIN"):
                 return self._send_json(403, {"error": "Forbidden"})
-            incident_id = path.split("/")[4]
+            incident_id = unquote(path.split("/")[4])
+            if not ALERT_ID_PATTERN.fullmatch(incident_id):
+                return self._send_json(400, {"ok": False, "error": "Invalid incident ID"})
             return self._handle_submit_tier2_decision(incident_id, body, sess)
 
         if path == "/api/admin/users":
@@ -612,28 +843,150 @@ class Handler(BaseHTTPRequestHandler):
 
         return self._send_json(404, {"error": "Not found"})
 
+    def _tier3_response(self, operation):
+        try:
+            result = operation()
+            return self._send_json(200, {"ok": True, **result} if isinstance(result, dict) else {"ok": True, "result": result})
+        except tier3_service.Tier3Error as exc:
+            return self._send_json(exc.status, {"ok": False, "error": exc.message})
+        except sqlite3.IntegrityError:
+            return self._send_json(409, {"ok": False, "error": "The requested record conflicts with existing data."})
+        except sqlite3.Error as exc:
+            sys.stderr.write(f"[{datetime.now().isoformat()}] Tier 3 database operation failed: {type(exc).__name__}\n")
+            return self._send_json(503, {"ok": False, "error": "Tier 3 data is temporarily unavailable."})
+
+    def _handle_tier3_get(self, path, qs):
+        if path == "/api/tier3/dashboard":
+            return self._tier3_response(tier3_service.dashboard)
+        if path == "/api/tier3/cases":
+            filters = {name: (qs.get(name) or [""])[0] for name in ("status", "severity", "q")}
+            return self._tier3_response(lambda: {"cases": tier3_service.list_cases(filters)})
+        if path == "/api/tier3/approvals":
+            return self._tier3_response(lambda: {"actions": tier3_db.list_approvals()})
+        if path == "/api/tier3/remediation":
+            return self._tier3_response(lambda: {"items": tier3_db.list_all_remediation()})
+        if path == "/api/tier3/iocs":
+            query = (qs.get("q") or [""])[0]
+            return self._tier3_response(lambda: {"iocs": tier3_db.list_iocs(query=query)})
+        if path == "/api/tier3/hunts":
+            return self._tier3_response(lambda: {"hunts": tier3_db.list_hunts()})
+        if path == "/api/tier3/sla":
+            return self._tier3_response(lambda: {"targets": tier3_db.get_sla_targets()})
+        if path == "/api/tier3/audit":
+            return self._tier3_response(lambda: {"events": tier3_db.list_audit()})
+        if path == "/api/tier3/reports":
+            return self._tier3_response(lambda: {"reports": tier3_db.list_all_reports()})
+
+        parts = [unquote(value) for value in path.split("/") if value]
+        if len(parts) == 4 and parts[:2] == ["api", "tier3"] and parts[2] == "cases":
+            return self._tier3_response(lambda: tier3_service.case_bundle(parts[3]))
+        if len(parts) == 5 and parts[:2] == ["api", "tier3"] and parts[2] == "hunts" and parts[4] == "runs":
+            return self._tier3_response(lambda: {"runs": tier3_service.list_hunt_runs(parts[3])})
+        if len(parts) == 4 and parts[:2] == ["api", "tier3"] and parts[2] == "reports":
+            report = tier3_db.get_report(parts[3])
+            if not report:
+                return self._send_json(404, {"ok": False, "error": "Incident report not found"})
+            return self._send_json(200, {"ok": True, "report": report})
+        return self._send_json(404, {"ok": False, "error": "Not found"})
+
+    def _handle_tier3_post(self, path, body, sess):
+        actor = str(sess.get("display_name") or sess.get("user") or "")
+        if path == "/api/tier3/sync":
+            result = tier3_service.sync_escalations(load_config(), actor)
+            local_cases = tier3_db.list_cases(limit=200)
+            if not result.get("ok"):
+                return self._send_json(502, {
+                    "ok": False, "error": result.get("error", "WF3 execution data is unavailable."),
+                    "cases": local_cases, "created": 0, "source": "local Tier 3 database",
+                })
+            return self._send_json(200, {"ok": True, **result, "cases": local_cases})
+        if path == "/api/tier3/cases":
+            return self._send_json(405, {"ok": False, "error": "Cases are created only from eligible WF3 escalations."})
+        if path == "/api/tier3/hunts":
+            return self._tier3_response(lambda: {"hunt": tier3_service.create_hunt(body, actor)})
+        if path == "/api/tier3/sla":
+            return self._tier3_response(lambda: {"targets": tier3_service.update_sla(body, actor)})
+
+        parts = [unquote(value) for value in path.split("/") if value]
+        if len(parts) == 4 and parts[:2] == ["api", "tier3"] and parts[2] == "hunts":
+            hunt_id = parts[3]
+            if path.endswith("/run"):
+                return self._send_json(404, {"ok": False, "error": "Not found"})
+            return self._send_json(405, {"ok": False, "error": "Use POST /api/tier3/hunts to create a hunt"})
+        if len(parts) == 5 and parts[:2] == ["api", "tier3"] and parts[2] == "hunts" and parts[4] == "run":
+            return self._tier3_response(lambda: tier3_service.run_hunt(parts[3], actor, body))
+        if len(parts) == 5 and parts[:2] == ["api", "tier3"] and parts[2] == "cases":
+            case_id, action = parts[3], parts[4]
+            if action == "assign":
+                return self._tier3_response(lambda: {"case": tier3_service.assign_case(case_id, body.get("assignee"), actor)})
+            if action == "status":
+                return self._tier3_response(lambda: {"case": tier3_service.transition_case(case_id, body.get("status"), body.get("reason"), actor)})
+            if action == "notes":
+                return self._tier3_response(lambda: {"note": tier3_service.add_note(case_id, body, actor)})
+            if action == "evidence":
+                return self._tier3_response(lambda: {"evidence": tier3_service.add_evidence(case_id, body, actor)})
+            if action == "iocs":
+                return self._tier3_response(lambda: {"ioc": tier3_service.add_ioc(case_id, body, actor)})
+            if action == "mitre":
+                return self._tier3_response(lambda: tier3_service.add_mitre(case_id, body, actor))
+            if action == "response-actions":
+                return self._tier3_response(lambda: {"action": tier3_service.create_response_action(case_id, body, actor)})
+            if action == "root-cause":
+                return self._tier3_response(lambda: {"root_cause": tier3_service.save_root_cause(case_id, body, actor)})
+            if action == "remediation":
+                return self._tier3_response(lambda: {"item": tier3_service.add_remediation(case_id, body, actor)})
+            if action == "lessons":
+                return self._tier3_response(lambda: {"lesson": tier3_service.add_lesson(case_id, body, actor)})
+            if action == "report":
+                return self._tier3_response(lambda: tier3_service.generate_report(case_id, actor))
+        if len(parts) == 5 and parts[:2] == ["api", "tier3"] and parts[2] == "response-actions":
+            action_id, endpoint = parts[3], parts[4]
+            if endpoint == "approval":
+                return self._tier3_response(lambda: {"action": tier3_service.decide_response_action(action_id, body, actor)})
+            if endpoint == "execution":
+                return self._tier3_response(lambda: {"action": tier3_service.record_response_execution(action_id, body, actor)})
+        if len(parts) == 5 and parts[:2] == ["api", "tier3"] and parts[2] == "remediation" and parts[4] == "status":
+            return self._tier3_response(lambda: {"item": tier3_service.update_remediation(parts[3], body, actor)})
+        return self._send_json(404, {"ok": False, "error": "Not found"})
+
     def _handle_login(self):
         body = parse_json_body(self)
-        if body is None:
+        if not isinstance(body, dict):
             return self._send_json(400, {"ok": False, "error": "Invalid JSON"})
-        cfg = load_config()
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
+        if not username or not password:
+            return self._send_json(400, {"ok": False, "error": "Username and password are required."})
 
-        # Preferred: users table (RBAC)
-        user = None
+        remote = self.client_address[0]
+        retry_after = _login_retry_after(remote)
+        if retry_after:
+            return self._send_json(
+                429,
+                {"ok": False, "error": "Too many sign-in attempts. Try again shortly."},
+                [("Retry-After", str(retry_after))],
+            )
+
         try:
             user = get_user_by_username(username)
-        except Exception:
-            user = None
-        if user and int(user.get("active") or 0) == 1 and verify_password(password, user.get("password_hash") or ""):
-            role = user.get("role") or "TIER1_ANALYST"
+        except sqlite3.Error as exc:
+            sys.stderr.write(f"[{datetime.now().isoformat()}] Login lookup failed: {type(exc).__name__}\n")
+            return self._send_json(503, {"ok": False, "error": "Authentication service temporarily unavailable."})
+        if (
+            user
+            and int(user.get("active") or 0) == 1
+            and user.get("role") in VALID_ROLES
+            and verify_password(password, user.get("password_hash") or "")
+        ):
+            role = user["role"]
             must_change = bool(user.get("must_change_password"))
             sid = create_session(
                 user["username"], role=role, user_id=user.get("id"),
                 display_name=user.get("display_name"), email=user.get("email"),
                 must_change_password=must_change,
+                password_changed_at=user.get("password_changed_at"),
             )
+            _clear_login_failures(remote)
             self._extra_headers = []
             self._set_cookie("portal_session", sid)
             log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": role})
@@ -649,26 +1002,32 @@ class Handler(BaseHTTPRequestHandler):
         # Legacy config-based admin login is only a bridge for databases that have
         # no RBAC user row at all. Once a row exists it is the sole source of truth,
         # so rotating a password can never leave the old one usable here.
+        cfg = load_config()
         stored = cfg.get("portal_admin_password_hash") or ""
-        user_exists = False
-        try:
-            user_exists = bool(username) and bool(get_user_by_username(username))
-        except Exception:
-            user_exists = False
-        if not user_exists and username and username == cfg.get("portal_admin_user") and verify_password(password, stored):
-            existing = None
+        if not user and username == cfg.get("portal_admin_user") and verify_password(password, stored):
             try:
                 create_user(username, stored, "ADMIN", display_name=username, created_by="legacy-login-migration")
                 existing = get_user_by_username(username)
-            except Exception:
-                existing = None
-            must_change = bool((existing or {}).get("must_change_password"))
+            except sqlite3.IntegrityError:
+                try:
+                    existing = get_user_by_username(username)
+                except sqlite3.Error as exc:
+                    sys.stderr.write(f"[{datetime.now().isoformat()}] Legacy login migration failed: {type(exc).__name__}\n")
+                    return self._send_json(503, {"ok": False, "error": "Authentication service temporarily unavailable."})
+            except sqlite3.Error as exc:
+                sys.stderr.write(f"[{datetime.now().isoformat()}] Legacy login migration failed: {type(exc).__name__}\n")
+                return self._send_json(503, {"ok": False, "error": "Authentication service temporarily unavailable."})
+            if not existing or int(existing.get("active") or 0) != 1 or existing.get("role") != "ADMIN":
+                return self._send_json(503, {"ok": False, "error": "Authentication service temporarily unavailable."})
+            must_change = bool(existing.get("must_change_password"))
             sid = create_session(
-                username, role="ADMIN", user_id=(existing or {}).get("id"),
-                display_name=(existing or {}).get("display_name") or username,
-                email=(existing or {}).get("email"),
+                username, role="ADMIN", user_id=existing.get("id"),
+                display_name=existing.get("display_name") or username,
+                email=existing.get("email"),
                 must_change_password=must_change,
+                password_changed_at=existing.get("password_changed_at"),
             )
+            _clear_login_failures(remote)
             self._extra_headers = []
             self._set_cookie("portal_session", sid)
             log_audit("login_success", actor=username, details={"remote": self.client_address[0], "role": "ADMIN", "legacy": True})
@@ -678,6 +1037,7 @@ class Handler(BaseHTTPRequestHandler):
                 "redirect": "/change-password.html" if must_change else ROLE_HOME["ADMIN"],
             })
 
+        _record_login_failure(remote)
         log_audit("login_failed", actor=username, details={"remote": self.client_address[0]})
         # Deliberately generic: never reveal whether the username or password was wrong.
         return self._send_json(401, {"ok": False, "error": "Invalid username or password"})
@@ -689,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
         if not sess:
             return
         body = parse_json_body(self)
-        if body is None:
+        if not isinstance(body, dict):
             return self._send_json(400, {"ok": False, "error": "Invalid JSON"})
         current = str(body.get("current_password") or "")
         new = str(body.get("new_password") or "")
@@ -705,6 +1065,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False, "error": "New password must differ from the current password."})
         new_hash = hash_password(new)
         set_user_password(user["id"], new_hash, must_change_password=False)
+        updated_user = get_user_by_id(user["id"])
+        if not updated_user:
+            return self._send_json(503, {"ok": False, "error": "Could not reload the updated account."})
+        sess["password_changed_at"] = updated_user.get("password_changed_at")
+        sess["must_change_password"] = False
         # Keep the legacy config mirror in sync for the Admin account so no code
         # path can fall back to a stale credential.
         if (sess.get("role") or user.get("role")) == "ADMIN":
@@ -714,9 +1079,9 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["portal_admin_password_hash"] = new_hash
                 cfg["portal_admin_password"] = ""
                 save_config(cfg)
-            except Exception:
-                pass
-        sess["must_change_password"] = False
+            except OSError as exc:
+                sys.stderr.write(f"[{datetime.now().isoformat()}] Legacy credential sync failed: {type(exc).__name__}\n")
+                return self._send_json(500, {"ok": False, "error": "Password changed, but compatibility settings could not be updated."})
         log_audit("password_changed", actor=sess.get("user"), details={"remote": self.client_address[0]})
         role = sess.get("role") or user.get("role") or "TIER1_ANALYST"
         return self._send_json(200, {"ok": True, "role": role, "redirect": ROLE_HOME.get(role, "/")})
@@ -786,7 +1151,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(pw) < 10 or not any(c.islower() for c in pw) or not any(c.isupper() for c in pw) or not any(c.isdigit() for c in pw):
                 return self._send_json(400, {"ok": False, "error": "New password must be at least 10 characters and include upper/lowercase letters and a number."})
             new_hash = hash_password(pw)
-            sess = get_session(self._get_cookie("portal_session")) or {}
+            sess = self._current_session() or {}
             actor_user = get_user_by_username(sess.get("user"))
             if not actor_user or actor_user.get("role") != "ADMIN":
                 return self._send_json(403, {"ok": False, "error": "Forbidden"})
@@ -818,15 +1183,13 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_submit_decision(self, incident_id, body, sess):
         cfg = load_config()
         decision = str(body.get("decision") or "").strip().upper()
-        analyst = str(body.get("analyst") or "").strip()
+        analyst = str(sess.get("display_name") or sess.get("user") or "").strip()
         notes = str(body.get("notes") or "").strip()
         idempotency_key = str(body.get("idempotency_key") or "").strip()
         # validation
         allowed = {"ESCALATE", "RESOLVE", "NEEDS_INFO"}
         if decision not in allowed:
             return self._send_json(400, {"ok": False, "error": "Invalid decision"})
-        if not analyst:
-            return self._send_json(400, {"ok": False, "error": "Analyst name is required"})
         if not notes:
             return self._send_json(400, {"ok": False, "error": "Investigation notes are required"})
         if not incident_id:
@@ -891,15 +1254,13 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_submit_tier2_decision(self, incident_id, body, sess):
         cfg = load_config()
         decision = str(body.get("decision") or "").strip().upper()
-        analyst = str(body.get("analyst") or "").strip()
+        analyst = str(sess.get("display_name") or sess.get("user") or "").strip()
         notes = str(body.get("notes") or "").strip()
         idempotency_key = str(body.get("idempotency_key") or "").strip()
 
         allowed = {"RESOLVE", "ESCALATE_TO_ADMIN", "NEEDS_INFO"}
         if decision not in allowed:
             return self._send_json(400, {"ok": False, "error": "Invalid decision"})
-        if not analyst:
-            return self._send_json(400, {"ok": False, "error": "Analyst name is required"})
         if not notes:
             return self._send_json(400, {"ok": False, "error": "Investigation notes are required"})
         if not incident_id:
@@ -1103,52 +1464,29 @@ def build_timeline(incident_id, decisions, correlation):
 
 def _ensure_admin_user_from_legacy(cfg):
     # Backward-compatible migration: create ADMIN user row from legacy config if needed.
-    try:
-        if cfg.get("admin_initialized") and cfg.get("portal_admin_user") and cfg.get("portal_admin_password_hash"):
-            if not get_user_by_username(cfg.get("portal_admin_user")) and count_active_admins() == 0:
-                create_user(
-                    cfg["portal_admin_user"], cfg["portal_admin_password_hash"], "ADMIN",
-                    display_name=cfg.get("portal_admin_user"), created_by="legacy-migration",
-                    email="admin@example.test",
-                )
-    except Exception:
-        pass
-
-
-def _detect_lan_ip():
-    import socket
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        # UDP connect performs no network traffic; it selects the outbound interface.
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        return ip if ip and not ip.startswith("127.") else None
-    except Exception:
-        return None
-    finally:
-        try:
-            s.close()
-        except Exception:
-            pass
+    if cfg.get("admin_initialized") and cfg.get("portal_admin_user") and cfg.get("portal_admin_password_hash"):
+        if not get_user_by_username(cfg.get("portal_admin_user")) and count_active_admins() == 0:
+            create_user(
+                cfg["portal_admin_user"], cfg["portal_admin_password_hash"], "ADMIN",
+                display_name=cfg.get("portal_admin_user"), created_by="legacy-migration",
+                email="admin@example.test",
+            )
 
 
 def run():
+    host = os.environ.get("PORTAL_HOST", "127.0.0.1")
+    is_loopback = _is_loopback_host(host)
+    if not is_loopback and not _is_allowed_insecure_lan_bind(host):
+        raise SystemExit("Refusing an unencrypted non-loopback bind; use a TLS-terminating reverse proxy bound to localhost.")
+    port = int(os.environ.get("PORTAL_PORT", "3000"))
     init_db()
     cfg = load_config()  # ensures data dir + config exist
     _ensure_admin_user_from_legacy(cfg)
-    host = os.environ.get("PORTAL_HOST", "0.0.0.0")
-    port = int(os.environ.get("PORTAL_PORT", "3000"))
-    is_loopback = host in ("127.0.0.1", "localhost", "::1")
     server = ThreadingHTTPServer((host, port), Handler)
-    lan_ip = None if is_loopback else _detect_lan_ip()
-    print(f"SecOps Tier 1 GUI running ({'LOCAL WORKSTATION' if is_loopback else 'LAN HOSTING'})")
+    print("SecOps Tier 1 GUI running (LAN)" if not is_loopback else "SecOps Tier 1 GUI running (LOCAL WORKSTATION)")
     print(f"  Local: http://127.0.0.1:{port}")
-    if lan_ip:
-        print(f"  LAN:   http://{lan_ip}:{port}")
-    elif not is_loopback:
-        print("  LAN:   unable to detect this host's LAN IPv4 address automatically")
     if not is_loopback:
-        print("WARNING: LAN hosting enabled. Use only on a trusted lab network and keep the host firewall enabled.")
+        print(f"  LAN: http://{host}:{port}")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

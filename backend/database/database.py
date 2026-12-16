@@ -13,6 +13,8 @@ def get_conn():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -111,6 +113,8 @@ def init_db():
             ok INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         )""")
+        from backend.database.tier3 import ensure_schema
+        ensure_schema(cur)
         conn.commit()
         conn.close()
 

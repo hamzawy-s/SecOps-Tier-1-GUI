@@ -26,9 +26,34 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 4. Open http://127.0.0.1:3000
 
+After signing in as an `ADMIN`, configure Splunk and Shuffle under **Connections & Settings**. Tier 3 administrators can import eligible WF3 `TIER2_ACTION_REQUIRED` executions from the **Tier 3 Dashboard**. If Shuffle/WF3 is unavailable, the portal reports the failure and keeps existing local cases intact.
+
+## Windows LAN portal (one shared server)
+
+Run the portal on one Windows machine for both Tier 1 and Tier 2 workstations:
+
+```powershell
+.\run-portal-lan.ps1
+```
+
+The script selects the machine's private IPv4 address, creates a dedicated
+Windows Firewall rule limited to that address and its local subnet (approve the
+UAC prompt the first time), then starts the portal. On the Tier 1 and Tier 2
+devices, open the printed URL, for example `http://192.168.1.20:3000`, and sign
+in with each user's provisioned account. To choose a specific server address:
+
+```powershell
+.\run-portal-lan.ps1 -LanHost 192.168.1.20
+```
+
+This mode uses plain HTTP without certificates, so login details and portal
+traffic are not encrypted. Use it only on a trusted LAN. It does not change the
+Splunk or Shuffle connection settings; those connections continue to be made
+from the portal server.
+
 ## Local data location
 - Linux: `~/.local/share/secops-tier1-gui/`
-- Windows: `%APPDATA%\SecOpsTier1GUI\`
+- Windows: `%USERPROFILE%\.soc_portal_gui\`
 - Override: `SOC_PORTAL_DATA_DIR`
 
 ## Clean uninstall

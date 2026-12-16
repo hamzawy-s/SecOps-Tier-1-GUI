@@ -16,8 +16,7 @@ def _default_data_dir() -> Path:
     # Portable default: OS user data dir (outside source tree)
     home = Path.home()
     if os.name == "nt":
-        base = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
-        return (base / "SecOpsTier1GUI").resolve()
+        return (home / ".soc_portal_gui").resolve()
     # Linux/mac
     base = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
     return (base / "secops-tier1-gui").resolve()
@@ -293,34 +292,39 @@ def verify_password(password: str, stored: str) -> bool:
 # --- simple session auth ---
 SESSIONS = {}
 SESS_TTL = 8 * 3600
+_sessions_lock = threading.RLock()
 
 
 def create_session(username: str, role: str = "ADMIN", user_id=None, display_name=None, email=None,
-                   must_change_password: bool = False) -> str:
+                   must_change_password: bool = False, password_changed_at=None) -> str:
     sid = secrets.token_urlsafe(32)
-    SESSIONS[sid] = {
-        "user": username,
-        "role": role,
-        "user_id": user_id,
-        "display_name": display_name or username,
-        "email": email or "",
-        "must_change_password": bool(must_change_password),
-        "exp": time.time() + SESS_TTL,
-    }
+    with _sessions_lock:
+        SESSIONS[sid] = {
+            "user": username,
+            "role": role,
+            "user_id": user_id,
+            "display_name": display_name or username,
+            "email": email or "",
+            "must_change_password": bool(must_change_password),
+            "password_changed_at": password_changed_at,
+            "exp": time.time() + SESS_TTL,
+        }
     return sid
 
 
 def get_session(sid: str):
     if not sid:
         return None
-    s = SESSIONS.get(sid)
-    if not s:
-        return None
-    if s["exp"] < time.time():
-        SESSIONS.pop(sid, None)
-        return None
-    return s
+    with _sessions_lock:
+        s = SESSIONS.get(sid)
+        if not s:
+            return None
+        if s["exp"] < time.time():
+            SESSIONS.pop(sid, None)
+            return None
+        return s
 
 
 def clear_session(sid: str):
-    SESSIONS.pop(sid, None)
+    with _sessions_lock:
+        SESSIONS.pop(sid, None)

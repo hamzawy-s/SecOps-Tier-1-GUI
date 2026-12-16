@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-HOST="${PORTAL_HOST:-0.0.0.0}"
+HOST="${PORTAL_HOST:-127.0.0.1}"
 PORT="${PORTAL_PORT:-3000}"
 
 echo "== SecOps Tier 1 GUI =="

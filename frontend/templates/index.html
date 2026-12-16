@@ -35,6 +35,15 @@
         <button class="nav-item" data-page="tier2-cases" data-role="tier2"><span class="nav-ic">▣</span><span>Tier 2 Case Queue</span></button>
         <button class="nav-item" data-page="tier2-my" data-role="tier2"><span class="nav-ic">⌕</span><span>My Tier 2 Cases</span></button>
         <div class="nav-sep" data-role="admin"></div>
+        <button class="nav-item" data-page="tier3-overview" data-role="admin"><span class="nav-ic">◈</span><span>Tier 3 Dashboard</span></button>
+        <button class="nav-item" data-page="tier3-cases" data-role="admin"><span class="nav-ic">▣</span><span>Tier 3 Cases</span></button>
+        <button class="nav-item" data-page="tier3-hunts" data-role="admin"><span class="nav-ic">⌕</span><span>Threat Hunting</span></button>
+        <button class="nav-item" data-page="tier3-actions" data-role="admin"><span class="nav-ic">✓</span><span>Response Approvals</span></button>
+        <button class="nav-item" data-page="tier3-remediation" data-role="admin"><span class="nav-ic">↻</span><span>Remediation</span></button>
+        <button class="nav-item" data-page="tier3-iocs" data-role="admin"><span class="nav-ic">⌁</span><span>IOC Library</span></button>
+        <button class="nav-item" data-page="tier3-reports" data-role="admin"><span class="nav-ic">▤</span><span>Incident Reports</span></button>
+        <button class="nav-item" data-page="tier3-audit" data-role="admin"><span class="nav-ic">◷</span><span>Tier 3 Audit Trail</span></button>
+        <div class="nav-sep" data-role="admin"></div>
         <button class="nav-item" data-page="admin-users" data-role="admin"><span class="nav-ic">👤</span><span>User Accounts</span></button>
         <button class="nav-item" data-page="settings" data-role="admin"><span class="nav-ic">⚙</span><span>Connections &amp; Settings</span></button>
       </nav>
@@ -285,7 +294,7 @@
               <div class="muted small-note">Webhook: WF2 decision (verified in Settings)</div>
             </div>
             <div class="decision-form-grid">
-              <label class="field"><span>Analyst Name *</span><input id="decisionAnalyst" placeholder="Your name" /></label>
+              <label class="field"><span>Authenticated Analyst</span><input id="decisionAnalyst" readonly /></label>
               <label class="field"><span>Incident ID (read-only)</span><input id="decisionIncidentId" readonly /></label>
               <label class="field field-span2"><span>Investigation Notes *</span><textarea id="decisionNotes" rows="5" placeholder="Describe what you observed, evidence reviewed, and why you chose this decision..."></textarea></label>
             </div>
@@ -443,7 +452,7 @@
           <div class="glass card decision-card">
             <div class="card-head"><div><h4>Tier 2 Investigation Decision</h4><p class="muted">Submit to existing WF3 Tier 2 Decision Webhook (no workflow changes). Required by WF3: analyst + notes.</p></div><div class="muted small-note">Webhook: WF3 Tier 2 decision</div></div>
             <div class="decision-form-grid">
-              <label class="field"><span>Tier 2 Analyst *</span><input id="t2Analyst" placeholder="Your name" /></label>
+              <label class="field"><span>Authenticated Analyst</span><input id="t2Analyst" readonly /></label>
               <label class="field"><span>Incident ID (read-only)</span><input id="t2IncidentId" readonly /></label>
               <label class="field field-span2"><span>Investigation Notes *</span><textarea id="t2Notes" rows="5" placeholder="Document investigation and reason for decision..."></textarea></label>
               <label class="field field-span2"><span>Decision (WF3-supported)</span>
@@ -472,6 +481,248 @@
             <div class="card-head"><div><h4>My Tier 2 Cases</h4><p class="muted">Cases where you submitted a local Tier 2 decision from this portal.</p></div></div>
             <div class="table-wrap"><table class="data-table"><thead><tr><th>Incident ID</th><th>Alert</th><th>Severity</th><th>My Decision</th><th>Time</th><th>Action</th></tr></thead><tbody id="t2MyBody"><tr><td colspan="6" class="empty-cell">No local Tier 2 decisions yet.</td></tr></tbody></table></div>
           </div>
+        </section>
+
+        <!-- TIER 3 DASHBOARD -->
+        <section id="page-tier3-overview" class="page-section" style="display:none">
+          <div class="section-header"><div><p class="eyebrow">Tier 3 / SOC Lead</p><h3>Incident Command</h3><p class="muted">Cases are imported only from WF3 executions with TIER2_ACTION_REQUIRED status.</p></div></div>
+          <div class="card-actions">
+            <button class="btn btn-primary" id="tier3SyncBtn">Sync eligible WF3 escalations</button>
+            <button class="btn btn-secondary" id="tier3RefreshBtn">Refresh local cases</button>
+            <span class="muted" id="tier3SyncState">No synchronization has run this session.</span>
+          </div>
+          <div class="tier3-notice" id="tier3IntegrationNotice" style="display:none"></div>
+          <div class="stats-grid tier3-stats">
+            <div class="glass stat-card"><div class="stat-label">Total Tier 3 Cases</div><div class="stat-value" id="t3MetricTotal">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">New Escalations</div><div class="stat-value info" id="t3MetricNew">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Under Investigation</div><div class="stat-value" id="t3MetricInvestigating">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Critical Incidents</div><div class="stat-value danger" id="t3MetricCritical">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">High Incidents</div><div class="stat-value warn" id="t3MetricHigh">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Pending Approvals</div><div class="stat-value info" id="t3MetricApprovals">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Pending Containment</div><div class="stat-value warn" id="t3MetricContainment">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Pending Recovery</div><div class="stat-value warn" id="t3MetricRecovery">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Resolved / Closed</div><div class="stat-value ok" id="t3MetricResolved">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Overdue Cases</div><div class="stat-value danger" id="t3MetricOverdue">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Avg. Resolution (min)</div><div class="stat-value small" id="t3MetricResolution">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Avg. Acknowledgement (min)</div><div class="stat-value small" id="t3MetricAcknowledgement">—</div></div>
+            <div class="glass stat-card"><div class="stat-label">Avg. Containment (min)</div><div class="stat-value small" id="t3MetricContainmentTime">—</div></div>
+          </div>
+          <div class="glass card">
+            <div class="card-head"><div><h4>SLA Targets</h4><p class="muted">Targets are measured from the recorded escalation time; save targets by severity.</p></div></div>
+            <div class="tier3-form-grid">
+              <label class="field"><span>Severity</span><select id="tier3SlaSeverity"><option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option><option>INFORMATIONAL</option></select></label>
+              <label class="field"><span>Acknowledgement target (minutes)</span><input id="tier3SlaAck" type="number" min="1" value="15" /></label>
+              <label class="field"><span>Containment target (minutes)</span><input id="tier3SlaContain" type="number" min="1" value="60" /></label>
+              <label class="field"><span>Resolution target (minutes)</span><input id="tier3SlaResolve" type="number" min="1" value="1440" /></label>
+            </div>
+            <div class="card-actions"><button class="btn btn-secondary" id="tier3SaveSlaBtn">Save severity targets</button></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Severity</th><th>Acknowledge (min)</th><th>Contain (min)</th><th>Resolve (min)</th></tr></thead><tbody id="tier3SlaBody"></tbody></table></div>
+          </div>
+          <div class="glass card">
+            <div class="card-head"><div><h4>Escalation Queue &amp; Active Investigations</h4><p class="muted">Persisted Tier 3 cases with original WF3 execution references.</p></div><button class="btn btn-secondary btn-small" id="tier3QueueBtn">Open case queue</button></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Tier 3 Case</th><th>Incident</th><th>Title</th><th>Severity</th><th>Assigned To</th><th>Status</th><th>Escalated</th><th></th></tr></thead><tbody id="tier3DashboardBody"><tr><td colspan="8" class="empty-cell">Loading Tier 3 metrics...</td></tr></tbody></table></div>
+          </div>
+        </section>
+
+        <!-- TIER 3 CASE QUEUE -->
+        <section id="page-tier3-cases" class="page-section" style="display:none">
+          <div class="glass card">
+            <div class="card-head"><div><h4>Tier 3 Escalation Queue</h4><p class="muted">Only server-synchronized WF3 TIER2_ACTION_REQUIRED cases appear here.</p></div><button class="btn btn-secondary btn-small" id="tier3CasesRefreshBtn">Refresh</button></div>
+            <div class="filters-bar">
+              <input id="tier3Search" class="search-input" placeholder="Search case, incident, title, host..." />
+              <select id="tier3StatusFilter" class="filter-select"><option value="">All statuses</option><option>NEW</option><option>TRIAGED</option><option>UNDER_INVESTIGATION</option><option>CONTAINMENT_PENDING</option><option>CONTAINED</option><option>ERADICATION_PENDING</option><option>ERADICATED</option><option>RECOVERY_PENDING</option><option>RECOVERED</option><option>VALIDATION</option><option>RESOLVED</option><option>CLOSED</option><option>ON_HOLD</option><option>PENDING_EXTERNAL_ACTION</option><option>REOPENED</option></select>
+              <select id="tier3SeverityFilter" class="filter-select"><option value="">All severities</option><option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option><option>INFORMATIONAL</option><option>UNKNOWN</option></select>
+            </div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Case</th><th>Incident</th><th>Title</th><th>Severity</th><th>Priority</th><th>Assignee</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody id="tier3CasesBody"><tr><td colspan="9" class="empty-cell">No Tier 3 cases loaded.</td></tr></tbody></table></div>
+            <div class="table-footer"><span id="tier3CasesCount" class="muted">0 cases</span></div>
+          </div>
+        </section>
+
+        <!-- TIER 3 CASE WORKSPACE -->
+        <section id="page-tier3-case-detail" class="page-section" style="display:none">
+          <div class="detail-top">
+            <button class="btn btn-ghost" id="tier3BackBtn">← Back to Tier 3 queue</button>
+            <div class="detail-top-actions"><span class="status-pill" id="tier3DetailStatus">—</span><button class="btn btn-secondary btn-small" id="tier3GenerateReportBtn">Generate report</button></div>
+          </div>
+          <div class="glass card">
+            <div class="card-head"><div><p class="eyebrow">Tier 3 Investigation Workspace</p><h3 id="tier3DetailTitle">Select a case</h3><p class="muted" id="tier3SourceReference"></p></div></div>
+            <div class="kv-grid" id="tier3DetailFields"></div>
+            <div class="tier3-notice" id="tier3ContextNotice" style="display:none"></div>
+            <details class="tier3-source"><summary>Original WF3 / Tier 1 / Tier 2 source context</summary><pre class="json-view" id="tier3SourceContext"></pre></details>
+          </div>
+          <div class="tier3-columns">
+            <div class="glass card">
+              <div class="card-head"><div><h4>Assignment &amp; Case Lifecycle</h4><p class="muted">Backend validates each transition; resolution requires recovery validation and verified remediation.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Assign to active Tier 3 account</span><input id="tier3Assignee" placeholder="admin username" /></label><button class="btn btn-secondary" id="tier3AssignBtn">Assign case</button>
+                <label class="field"><span>Next status</span><select id="tier3NextStatus"><option>TRIAGED</option><option>UNDER_INVESTIGATION</option><option>CONTAINMENT_PENDING</option><option>CONTAINED</option><option>ERADICATION_PENDING</option><option>ERADICATED</option><option>RECOVERY_PENDING</option><option>RECOVERED</option><option>VALIDATION</option><option>RESOLVED</option><option>CLOSED</option><option>ON_HOLD</option><option>PENDING_EXTERNAL_ACTION</option><option>REOPENED</option></select></label>
+                <label class="field"><span>Transition reason *</span><input id="tier3StatusReason" placeholder="Evidence or required approval reference" /></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-primary" id="tier3StatusBtn">Apply transition</button></div>
+              <div class="table-wrap"><table class="data-table"><thead><tr><th>Time</th><th>From</th><th>To</th><th>Analyst</th><th>Reason</th></tr></thead><tbody id="tier3StatusHistory"></tbody></table></div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><div><h4>Incident Timeline</h4><p class="muted">Only stored timestamps and sourced events are shown.</p></div></div>
+              <div class="tier3-timeline" id="tier3Timeline"><div class="muted">No timeline loaded.</div></div>
+            </div>
+          </div>
+          <div class="tier3-columns">
+            <div class="glass card">
+              <div class="card-head"><div><h4>Investigation Notes</h4><p class="muted">Append-only and attributed to the signed-in analyst.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Type</span><select id="tier3NoteType"><option>FINDING</option><option>OBSERVATION</option><option>HYPOTHESIS</option><option>QUESTION</option><option>RECOMMENDATION</option><option>GENERAL</option></select></label>
+                <label class="field field-span2"><span>Note *</span><textarea id="tier3NoteContent" rows="3"></textarea></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddNoteBtn">Add note</button></div>
+              <div id="tier3NotesList" class="tier3-record-list"></div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><div><h4>Evidence References</h4><p class="muted">References only; this portal does not upload files.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Evidence type</span><select id="tier3EvidenceType"><option>LOG_REFERENCE</option><option>COMMAND_OUTPUT</option><option>HASH</option><option>SCREENSHOT_REFERENCE</option><option>FILE_REFERENCE</option><option>OTHER</option></select></label>
+                <label class="field"><span>Title *</span><input id="tier3EvidenceTitle" /></label>
+                <label class="field field-span2"><span>Reference / secure path *</span><input id="tier3EvidenceReference" /></label>
+                <label class="field"><span>Source *</span><input id="tier3EvidenceSource" placeholder="Splunk, EDR, analyst..." /></label>
+                <label class="field"><span>Classification *</span><input id="tier3EvidenceClassification" placeholder="Internal / Restricted" /></label>
+                <label class="field field-span2"><span>SHA-256 integrity value (optional)</span><input id="tier3EvidenceSha" maxlength="64" /></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddEvidenceBtn">Add evidence reference</button></div>
+              <div id="tier3EvidenceList" class="tier3-record-list"></div>
+            </div>
+          </div>
+          <div class="tier3-columns">
+            <div class="glass card">
+              <div class="card-head"><div><h4>Indicators of Compromise</h4><p class="muted">No external reputation or verdicts are inferred.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Type</span><select id="tier3IocType"><option>IPV4</option><option>IPV6</option><option>DOMAIN</option><option>URL</option><option>MD5</option><option>SHA1</option><option>SHA256</option><option>EMAIL</option><option>HOSTNAME</option><option>OTHER</option></select></label>
+                <label class="field"><span>Value *</span><input id="tier3IocValue" /></label>
+                <label class="field"><span>Source *</span><input id="tier3IocSource" /></label>
+                <label class="field"><span>Classification</span><select id="tier3IocClassification"><option>UNASSESSED</option><option>NEEDS_REVIEW</option><option>SUSPICIOUS</option><option>CONFIRMED_MALICIOUS</option><option>BENIGN</option></select></label>
+                <label class="field"><span>Confidence (0-100)</span><input id="tier3IocConfidence" type="number" min="0" max="100" value="0" /></label>
+                <label class="field"><span>Evidence ID (optional)</span><input id="tier3IocEvidenceId" type="number" min="1" /></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddIocBtn">Add / link IOC</button></div>
+              <div id="tier3CaseIocList" class="tier3-record-list"></div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><div><h4>MITRE ATT&amp;CK Mapping</h4><p class="muted">Manual mapping only; document supporting evidence.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Tactic *</span><input id="tier3MitreTactic" /></label>
+                <label class="field"><span>Technique ID *</span><input id="tier3MitreId" placeholder="T1059.001" /></label>
+                <label class="field"><span>Technique name *</span><input id="tier3MitreName" /></label>
+                <label class="field"><span>Confidence (0-100)</span><input id="tier3MitreConfidence" type="number" min="0" max="100" value="0" /></label>
+                <label class="field"><span>Evidence ID</span><input id="tier3MitreEvidence" type="number" min="1" /></label>
+                <label class="field"><span>IOC ID</span><input id="tier3MitreIoc" type="number" min="1" /></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddMitreBtn">Add technique mapping</button></div>
+              <div id="tier3MitreList" class="tier3-record-list"></div>
+            </div>
+          </div>
+          <div class="tier3-columns">
+            <div class="glass card">
+              <div class="card-head"><div><h4>Response Actions &amp; Approval</h4><p class="muted">High-impact actions require approval from another administrator. Actions and execution evidence are records only; the portal never runs response commands.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Action</span><select id="tier3ActionCategory"><option>BLOCK_IP</option><option>ISOLATE_ENDPOINT</option><option>DISABLE_ACCOUNT</option><option>RESET_CREDENTIALS</option><option>BLOCK_DOMAIN</option><option>REMOVE_PERSISTENCE</option><option>QUARANTINE_FILE</option><option>COLLECT_EVIDENCE</option><option>REQUEST_MONITORING</option><option>INITIATE_RECOVERY</option></select></label>
+                <label class="field"><span>Target *</span><input id="tier3ActionTarget" /></label>
+                <label class="field field-span2"><span>Technical justification *</span><textarea id="tier3ActionJustification" rows="2"></textarea></label>
+                <label class="field"><span>Expected impact *</span><textarea id="tier3ActionImpact" rows="2"></textarea></label>
+                <label class="field"><span>Risk assessment *</span><textarea id="tier3ActionRisk" rows="2"></textarea></label>
+                <label class="field field-span2"><span>Rollback instructions</span><textarea id="tier3ActionRollback" rows="2"></textarea></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddActionBtn">Propose response action</button></div>
+              <div id="tier3CaseActions" class="tier3-record-list"></div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><div><h4>Root Cause Analysis</h4><p class="muted">Mark findings suspected until evidence supports confirmation.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Finding state</span><select id="tier3RcaState"><option>SUSPECTED</option><option>CONFIRMED</option></select></label>
+                <label class="field"><span>Confidence (0-100)</span><input id="tier3RcaConfidence" type="number" min="0" max="100" value="0" /></label>
+                <label class="field"><span>Initial attack vector</span><textarea id="tier3RcaVector" rows="2"></textarea></label>
+                <label class="field"><span>Entry point</span><textarea id="tier3RcaEntry" rows="2"></textarea></label>
+                <label class="field field-span2"><span>Root cause</span><textarea id="tier3RcaCause" rows="3"></textarea></label>
+                <label class="field"><span>Contributing factors</span><textarea id="tier3RcaFactors" rows="2"></textarea></label>
+                <label class="field"><span>Detection gaps</span><textarea id="tier3RcaGaps" rows="2"></textarea></label>
+                <label class="field"><span>Compromise scope / affected systems</span><textarea id="tier3RcaScope" rows="2"></textarea></label>
+                <label class="field"><span>Business / data impact assessment</span><textarea id="tier3RcaImpact" rows="2"></textarea></label>
+                <label class="field"><span>Corrective actions</span><textarea id="tier3RcaCorrective" rows="2"></textarea></label>
+                <label class="field"><span>Preventive actions</span><textarea id="tier3RcaPreventive" rows="2"></textarea></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3SaveRcaBtn">Save RCA</button></div>
+              <pre class="json-view" id="tier3RcaSaved"></pre>
+            </div>
+          </div>
+          <div class="tier3-columns">
+            <div class="glass card">
+              <div class="card-head"><div><h4>Remediation &amp; Recovery</h4><p class="muted">Verification evidence is required before marking an item verified.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field field-span2"><span>Remediation task *</span><textarea id="tier3RemDescription" rows="2"></textarea></label>
+                <label class="field"><span>Responsible person *</span><input id="tier3RemOwner" /></label>
+                <label class="field"><span>Priority</span><select id="tier3RemPriority"><option>CRITICAL</option><option>HIGH</option><option selected>MEDIUM</option><option>LOW</option></select></label>
+                <label class="field"><span>Due date</span><input id="tier3RemDue" type="date" /></label>
+                <label class="field"><span>Verification criteria *</span><input id="tier3RemCriteria" /></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddRemediationBtn">Add remediation task</button></div>
+              <div id="tier3CaseRemediation" class="tier3-record-list"></div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><div><h4>Lessons Learned &amp; Detection Proposals</h4><p class="muted">Proposals are tracked here; they do not modify Splunk rules.</p></div></div>
+              <div class="tier3-form-grid">
+                <label class="field"><span>Category</span><select id="tier3LessonCategory"><option>DETECTION_GAP</option><option>LOGGING_GAP</option><option>FALSE_POSITIVE</option><option>PROCESS</option><option>TRAINING</option><option>RECOMMENDATION</option></select></label>
+                <label class="field"><span>Finding *</span><input id="tier3LessonFinding" /></label>
+                <label class="field field-span2"><span>Recommendation *</span><textarea id="tier3LessonRecommendation" rows="2"></textarea></label>
+              </div>
+              <div class="card-actions"><button class="btn btn-secondary" id="tier3AddLessonBtn">Save proposal</button></div>
+              <div id="tier3LessonsList" class="tier3-record-list"></div>
+            </div>
+          </div>
+          <div class="glass card">
+            <div class="card-head"><div><h4>Generated Incident Report</h4><p class="muted">Report sections are assembled from stored case data; unavailable fields are identified.</p></div><button class="btn btn-secondary btn-small" id="tier3PrintReportBtn" disabled>Print report</button></div>
+            <div id="tier3ReportPreview" class="tier3-report"><div class="muted">Generate a report to preview and print it.</div></div>
+          </div>
+        </section>
+
+        <!-- TIER 3 THREAT HUNTING -->
+        <section id="page-tier3-hunts" class="page-section" style="display:none">
+          <div class="glass card">
+            <div class="card-head"><div><h4>New Threat Hunt</h4><p class="muted">Searches run server-side through the configured Splunk Management API; no credentials reach the browser.</p></div></div>
+            <div class="tier3-form-grid">
+              <label class="field"><span>Hunt title *</span><input id="tier3HuntTitle" /></label>
+              <label class="field"><span>Hypothesis *</span><input id="tier3HuntHypothesis" /></label>
+              <label class="field"><span>Objective</span><input id="tier3HuntObjective" /></label>
+              <label class="field"><span>Scope</span><input id="tier3HuntScope" /></label>
+              <label class="field"><span>Time range (max 90 days)</span><select id="tier3HuntEarliest"><option>-24h</option><option>-7d</option><option>-30d</option><option>-90d</option></select></label>
+              <label class="field"><span>Data sources</span><input id="tier3HuntSources" placeholder="lab_logs, sysmon" /></label>
+              <label class="field field-span2"><span>Splunk Search (must scope index or sourcetype) *</span><textarea id="tier3HuntQuery" rows="3" placeholder="search index=lab_logs sourcetype=sysmon ..."></textarea></label>
+            </div>
+            <div class="card-actions"><button class="btn btn-primary" id="tier3CreateHuntBtn">Save hunt</button><span class="muted">Read-only query commands only. Destructive SPL commands are blocked.</span></div>
+          </div>
+          <div class="glass card"><div class="card-head"><div><h4>Saved Hunts &amp; Query History</h4></div><button class="btn btn-secondary btn-small" id="tier3HuntsRefreshBtn">Refresh</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Hunt</th><th>Hypothesis</th><th>Analyst</th><th>Time range</th><th>Status</th><th>Last run</th><th>Results</th><th></th></tr></thead><tbody id="tier3HuntsBody"></tbody></table></div></div>
+          <div class="glass card"><div class="card-head"><div><h4>Latest Hunt Results</h4><p class="muted" id="tier3HuntResultMeta">No search run yet.</p></div></div><pre class="json-view" id="tier3HuntResults"></pre></div>
+        </section>
+
+        <!-- TIER 3 RESPONSE APPROVALS -->
+        <section id="page-tier3-actions" class="page-section" style="display:none">
+          <div class="glass card"><div class="card-head"><div><h4>Response Approval Queue</h4><p class="muted">Approval changes state only; it does not execute containment or remediation.</p></div><button class="btn btn-secondary btn-small" id="tier3ApprovalsRefreshBtn">Refresh</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Action</th><th>Case / Incident</th><th>Target</th><th>Requested by</th><th>Status</th><th>Decision</th></tr></thead><tbody id="tier3ApprovalsBody"></tbody></table></div></div>
+        </section>
+
+        <!-- TIER 3 REMEDIATION -->
+        <section id="page-tier3-remediation" class="page-section" style="display:none">
+          <div class="glass card"><div class="card-head"><div><h4>Remediation &amp; Recovery Tracker</h4><p class="muted">Complete tasks with verification evidence before case resolution.</p></div><button class="btn btn-secondary btn-small" id="tier3RemediationRefreshBtn">Refresh</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Task</th><th>Case / Incident</th><th>Owner</th><th>Priority</th><th>Due</th><th>Status</th><th>Next</th></tr></thead><tbody id="tier3RemediationBody"></tbody></table></div></div>
+        </section>
+
+        <!-- TIER 3 IOC LIBRARY -->
+        <section id="page-tier3-iocs" class="page-section" style="display:none">
+          <div class="glass card"><div class="card-head"><div><h4>IOC Library</h4><p class="muted">Indicators are analyst-provided, linked across cases, and not enriched with invented threat intelligence.</p></div><div class="card-head-actions"><input class="search-input" id="tier3IocSearch" placeholder="Search indicator..." /><button class="btn btn-secondary btn-small" id="tier3IocRefreshBtn">Refresh</button></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Type</th><th>Value</th><th>Classification</th><th>Confidence</th><th>Source</th><th>Related Cases</th><th>First Seen</th></tr></thead><tbody id="tier3IocsBody"></tbody></table></div></div>
+        </section>
+
+        <!-- TIER 3 INCIDENT REPORTS -->
+        <section id="page-tier3-reports" class="page-section" style="display:none">
+          <div class="glass card"><div class="card-head"><div><h4>Incident Reports</h4><p class="muted">Generate reports from a case workspace. Missing upstream context is shown explicitly.</p></div><button class="btn btn-secondary btn-small" id="tier3ReportsRefreshBtn">Refresh cases</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Case</th><th>Incident</th><th>Title</th><th>Status</th><th>Generated report</th><th></th></tr></thead><tbody id="tier3ReportsBody"></tbody></table></div></div>
+        </section>
+
+        <!-- TIER 3 AUDIT -->
+        <section id="page-tier3-audit" class="page-section" style="display:none">
+          <div class="glass card"><div class="card-head"><div><h4>Tier 3 Audit Trail</h4><p class="muted">Sensitive state changes and analyst actions recorded by the portal.</p></div><button class="btn btn-secondary btn-small" id="tier3AuditRefreshBtn">Refresh</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Time</th><th>Event</th><th>Actor</th><th>Incident</th><th>Details</th></tr></thead><tbody id="tier3AuditBody"></tbody></table></div></div>
         </section>
 
         <!-- ADMIN USERS -->
@@ -531,6 +782,6 @@
   </div>
 
   <div id="toastWrap" class="toast-wrap"></div>
-  <script src="/static/js/app.js?v=20261213"></script>
+  <script src="/static/js/app.js?v=20261216-tier3"></script>
 </body>
 </html>

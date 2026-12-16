@@ -35,6 +35,35 @@ def run_provision(data_dir: Path, bootstrap: Path, *extra):
     )
 
 
+def secure_bootstrap_file(path: Path):
+    os.chmod(path, 0o600)
+    if os.name != "nt":
+        return
+    env = dict(os.environ)
+    env["SOC_BOOTSTRAP_ACL_PATH"] = str(path.resolve())
+    powershell = r"""
+$ErrorActionPreference = 'Stop'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [System.Security.AccessControl.FileSecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$acl.SetOwner($me)
+foreach ($sidText in @($me.Value, 'S-1-5-18', 'S-1-5-32-544')) {
+    $sid = [Security.Principal.SecurityIdentifier]::new($sidText)
+    $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $sid,
+        [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    $acl.AddAccessRule($rule)
+}
+Set-Acl -LiteralPath $env:SOC_BOOTSTRAP_ACL_PATH -AclObject $acl
+"""
+    subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", powershell],
+        check=True, capture_output=True, text=True, env=env, timeout=20,
+    )
+
+
 class ProvisioningTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -42,7 +71,7 @@ class ProvisioningTests(unittest.TestCase):
         self.data.mkdir(parents=True, exist_ok=True)
         self.bootstrap = Path(self.tmp.name) / "bootstrap.json"
         self.bootstrap.write_text(json.dumps(BOOTSTRAP), encoding="utf-8")
-        os.chmod(self.bootstrap, 0o600)
+        secure_bootstrap_file(self.bootstrap)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -100,7 +129,7 @@ class ProvisioningTests(unittest.TestCase):
         weak.write_text(json.dumps({"accounts": [
             {"username": "admin", "role": "ADMIN", "password": "short"}
         ]}), encoding="utf-8")
-        os.chmod(weak, 0o600)
+        secure_bootstrap_file(weak)
         res = run_provision(self.data, weak, "--keep-bootstrap")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("weak", (res.stderr + res.stdout).lower())

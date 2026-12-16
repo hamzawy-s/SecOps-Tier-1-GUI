@@ -300,3 +300,34 @@ body.app-loading .app-shell { visibility: hidden; }
   padding: 2px 8px;
   margin-left: 6px;
 }
+
+/* Tier 3 workspace */
+.tier3-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tier3-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.tier3-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.tier3-notice { margin: 12px 0; padding: 12px 14px; border: 1px solid rgba(216,155,61,0.28); border-radius: 12px; background: var(--warn-bg); color: #805819; font-size: 13px; line-height: 1.55; }
+.tier3-source { margin-top: 16px; }
+.tier3-source summary { cursor: pointer; color: var(--primary-deep); font-weight: 600; }
+.tier3-timeline { display: flex; flex-direction: column; gap: 12px; max-height: 520px; overflow: auto; }
+.tier3-timeline-item { border-left: 2px solid rgba(91,155,219,0.3); padding: 2px 0 8px 14px; }
+.tier3-timeline-item strong { display: block; color: var(--primary-deep); font-size: 13px; }
+.tier3-timeline-item span, .tier3-timeline-item small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.5; }
+.tier3-record-list { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
+.tier3-record { padding: 11px 12px; border-radius: 12px; background: rgba(245,249,253,0.88); border: 1px solid rgba(91,155,219,0.13); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.tier3-record strong { color: var(--primary-deep); }
+.tier3-record .muted { font-size: 11px; }
+.tier3-report { line-height: 1.65; }
+.tier3-report h4 { color: var(--primary-deep); margin-bottom: 5px; }
+.tier3-report pre { margin: 0 0 16px; }
+.tier3-report-missing { color: #805819; }
+.tier3-notice-error { border-color: rgba(217,108,108,0.35); background: #fff3f3; color: #9c3e3e; }
+@media (max-width: 1200px) {
+  .tier3-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .tier3-columns, .tier3-form-grid { grid-template-columns: 1fr; }
+  .tier3-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .tier3-stats { grid-template-columns: 1fr; }
+}

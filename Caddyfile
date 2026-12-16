@@ -1,0 +1,11 @@
+{
+	admin 127.0.0.1:2019
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+https://{$PORTAL_EXTERNAL_HOST}:{$PORTAL_EXTERNAL_PORT} {
+	bind {$PORTAL_EXTERNAL_HOST}
+	tls internal
+	reverse_proxy 127.0.0.1:3001
+}

@@ -1,4 +1,4 @@
-import os, json, importlib, tempfile
+import os, importlib, tempfile
 from pathlib import Path
 
 def test_password_hash_and_verify():
@@ -40,3 +40,16 @@ def test_fresh_config_has_no_defaults():
     assert cfg['splunk_server'] == ''
     assert cfg['shuffle_base_url'] == ''
     assert cfg['portal_admin_password_hash'] == ''
+
+def test_windows_default_data_dir_matches_application_location():
+    if os.name != 'nt':
+        return
+    data_dir_override = os.environ.pop('SOC_PORTAL_DATA_DIR', None)
+    from backend import security
+    try:
+        importlib.reload(security)
+        assert security.DATA_DIR == (Path.home() / '.soc_portal_gui').resolve()
+    finally:
+        if data_dir_override is not None:
+            os.environ['SOC_PORTAL_DATA_DIR'] = data_dir_override
+        importlib.reload(security)

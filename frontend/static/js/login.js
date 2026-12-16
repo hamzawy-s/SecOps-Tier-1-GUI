@@ -9,12 +9,19 @@ async function postJSON(url, data) {
   return { ok: res.ok, status: res.status, json };
 }
 
+function authenticatedPageUrl(path) {
+  const target = path || '/';
+  return target === '/' || target.startsWith('/#')
+    ? `/index.html${target.slice(1)}`
+    : target;
+}
+
 async function init() {
   try {
     const res = await fetch('/api/auth/me', { headers: { 'Accept': 'application/json' }, cache: 'no-store' });
     const me = await res.json();
     if (me.authenticated) {
-      window.location.href = me.must_change_password ? '/change-password.html' : (me.redirect || '/');
+      window.location.href = authenticatedPageUrl(me.must_change_password ? '/change-password.html' : me.redirect);
       return;
     }
   } catch (e) {
@@ -37,7 +44,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       password: document.getElementById('password').value
     });
     if (ok && json.ok) {
-      window.location.href = json.must_change_password ? '/change-password.html' : (json.redirect || '/');
+      window.location.href = authenticatedPageUrl(json.must_change_password ? '/change-password.html' : json.redirect);
       return;
     }
     err.textContent = json.error || 'Sign-in failed.';
