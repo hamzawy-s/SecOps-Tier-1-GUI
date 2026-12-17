@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SecOps Tier 1 GUI</title>
+  <title>SycOps System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -19,7 +19,7 @@
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5c0 5-3 7.5-7 9-4-1.5-7-4-7-9V6l7-3z" stroke="#5B9BDB" stroke-width="1.6"/><path d="M9 12l2 2 4-5" stroke="#294B70" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </div>
         <div>
-          <div class="brand-title">SecOps Tier 1</div>
+          <div class="brand-title">SycOps System</div>
           <div class="brand-sub">Tier 1 Analyst</div>
         </div>
       </div>
@@ -34,15 +34,15 @@
         <button class="nav-item" data-page="tier2-overview" data-role="tier2"><span class="nav-ic">◫</span><span>Tier 2 Dashboard</span></button>
         <button class="nav-item" data-page="tier2-cases" data-role="tier2"><span class="nav-ic">▣</span><span>Tier 2 Case Queue</span></button>
         <button class="nav-item" data-page="tier2-my" data-role="tier2"><span class="nav-ic">⌕</span><span>My Tier 2 Cases</span></button>
-        <div class="nav-sep" data-role="admin"></div>
-        <button class="nav-item" data-page="tier3-overview" data-role="admin"><span class="nav-ic">◈</span><span>Tier 3 Dashboard</span></button>
-        <button class="nav-item" data-page="tier3-cases" data-role="admin"><span class="nav-ic">▣</span><span>Tier 3 Cases</span></button>
-        <button class="nav-item" data-page="tier3-hunts" data-role="admin"><span class="nav-ic">⌕</span><span>Threat Hunting</span></button>
-        <button class="nav-item" data-page="tier3-actions" data-role="admin"><span class="nav-ic">✓</span><span>Response Approvals</span></button>
-        <button class="nav-item" data-page="tier3-remediation" data-role="admin"><span class="nav-ic">↻</span><span>Remediation</span></button>
-        <button class="nav-item" data-page="tier3-iocs" data-role="admin"><span class="nav-ic">⌁</span><span>IOC Library</span></button>
-        <button class="nav-item" data-page="tier3-reports" data-role="admin"><span class="nav-ic">▤</span><span>Incident Reports</span></button>
-        <button class="nav-item" data-page="tier3-audit" data-role="admin"><span class="nav-ic">◷</span><span>Tier 3 Audit Trail</span></button>
+        <div class="nav-sep" data-role="tier3"></div>
+        <button class="nav-item" data-page="tier3-overview" data-role="tier3"><span class="nav-ic">◈</span><span>Tier 3 Dashboard</span></button>
+        <button class="nav-item" data-page="tier3-cases" data-role="tier3"><span class="nav-ic">▣</span><span>Tier 3 Cases</span></button>
+        <button class="nav-item" data-page="tier3-hunts" data-role="tier3"><span class="nav-ic">⌕</span><span>Threat Hunting</span></button>
+        <button class="nav-item" data-page="tier3-actions" data-role="tier3"><span class="nav-ic">✓</span><span>Response Approvals</span></button>
+        <button class="nav-item" data-page="tier3-remediation" data-role="tier3"><span class="nav-ic">↻</span><span>Remediation</span></button>
+        <button class="nav-item" data-page="tier3-iocs" data-role="tier3"><span class="nav-ic">⌁</span><span>IOC Library</span></button>
+        <button class="nav-item" data-page="tier3-reports" data-role="tier3"><span class="nav-ic">▤</span><span>Incident Reports</span></button>
+        <button class="nav-item" data-page="tier3-audit" data-role="tier3"><span class="nav-ic">◷</span><span>Tier 3 Audit Trail</span></button>
         <div class="nav-sep" data-role="admin"></div>
         <button class="nav-item" data-page="admin-users" data-role="admin"><span class="nav-ic">👤</span><span>User Accounts</span></button>
         <button class="nav-item" data-page="settings" data-role="admin"><span class="nav-ic">⚙</span><span>Connections &amp; Settings</span></button>
@@ -620,7 +620,7 @@
           </div>
           <div class="tier3-columns">
             <div class="glass card">
-              <div class="card-head"><div><h4>Response Actions &amp; Approval</h4><p class="muted">High-impact actions require approval from another administrator. Actions and execution evidence are records only; the portal never runs response commands.</p></div></div>
+              <div class="card-head"><div><h4>Response Actions &amp; Approval</h4><p class="muted">High-impact actions require approval from another Tier 3 analyst or administrator. Actions and execution evidence are records only; the portal never runs response commands.</p></div></div>
               <div class="tier3-form-grid">
                 <label class="field"><span>Action</span><select id="tier3ActionCategory"><option>BLOCK_IP</option><option>ISOLATE_ENDPOINT</option><option>DISABLE_ACCOUNT</option><option>RESET_CREDENTIALS</option><option>BLOCK_DOMAIN</option><option>REMOVE_PERSISTENCE</option><option>QUARANTINE_FILE</option><option>COLLECT_EVIDENCE</option><option>REQUEST_MONITORING</option><option>INITIATE_RECOVERY</option></select></label>
                 <label class="field"><span>Target *</span><input id="tier3ActionTarget" /></label>
@@ -734,7 +734,7 @@
               <label class="field"><span>Username</span><input id="newUserName" placeholder="username" /></label>
               <label class="field"><span>Display name</span><input id="newUserDisplay" placeholder="Full name" /></label>
               <label class="field"><span>Email</span><input id="newUserEmail" type="email" placeholder="name@example.test" /></label>
-              <label class="field"><span>Role</span><select id="newUserRole"><option value="TIER1_ANALYST">TIER1_ANALYST</option><option value="TIER2_ANALYST">TIER2_ANALYST</option><option value="ADMIN">ADMIN</option></select></label>
+              <label class="field"><span>Role</span><select id="newUserRole"><option value="TIER1_ANALYST">TIER1_ANALYST</option><option value="TIER2_ANALYST">TIER2_ANALYST</option><option value="TIER3_ANALYST">TIER3_ANALYST</option><option value="ADMIN">ADMIN</option></select></label>
               <label class="field"><span>Temporary password</span><input id="newUserPassword" type="password" placeholder="Set strong password" /></label>
             </div>
             <div class="card-actions"><button class="btn btn-primary" id="createUserBtn">Create User</button><div id="createUserResult" class="test-result"></div></div>

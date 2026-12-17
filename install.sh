@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "== SecOps Tier 1 GUI Installer (Linux) =="
+echo "== SycOps System Installer (Linux) =="
 if ! command -v python3 >/dev/null 2>&1; then
   echo "ERROR: Python 3 is required (3.10+ recommended)." >&2
   exit 1

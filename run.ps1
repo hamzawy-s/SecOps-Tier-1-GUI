@@ -18,7 +18,7 @@ if (Test-Path $PreferredPython) {
 # The app only supports unencrypted HTTP on the local machine.
 $env:PORTAL_HOST = "127.0.0.1"
 $env:PORTAL_PORT = if ($env:PORTAL_PORT) { $env:PORTAL_PORT } else { "3000" }
-Write-Host "Starting SecOps Tier 1 GUI at http://$($env:PORTAL_HOST):$($env:PORTAL_PORT)"
+Write-Host "Starting SycOps System at http://$($env:PORTAL_HOST):$($env:PORTAL_PORT)"
 Write-Host "Using Python: $Python"
 Write-Host "Using application data: $env:SOC_PORTAL_DATA_DIR"
 Start-Process "http://$($env:PORTAL_HOST):$($env:PORTAL_PORT)"

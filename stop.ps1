@@ -1,5 +1,5 @@
 $port = if ($env:PORTAL_PORT) { $env:PORTAL_PORT } else { "8000" }
-Write-Host "Stopping SecOps Tier 1 GUI on port $port..."
+Write-Host "Stopping SycOps System on port $port..."
 $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
 if ($conns) {
   $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique

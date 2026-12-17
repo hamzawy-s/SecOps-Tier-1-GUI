@@ -18,7 +18,7 @@
 - `run-caddy.ps1` starts Caddy bound only to the selected host IPv4 address on TCP 3000 by default. The `Caddyfile` uses Caddy's local CA, disables HTTP redirects, and proxies to `127.0.0.1:3001`. The Caddy admin endpoint stays on `127.0.0.1:2019`; no plain-HTTP or database listener is opened by this configuration.
 - Open the portal using `https://<host-LAN-IPv4>:3000`. Do not use plain `http://` or expose backend port 3001.
 - Caddy's local root certificate is at `%APPDATA%\Caddy\pki\authorities\local\root.crt`. Because the local CA is not publicly trusted, every client must import this root before connecting. Transfer only `root.crt` over a trusted channel, verify its SHA-256 fingerprint through an independent channel, and import it into that user's `Cert:\CurrentUser\Root` store. Never bypass a certificate warning and never transfer `root.key`.
-- No public DNS, router forwarding, or public-Internet exposure is required. The LAN IPv4 may change unless reserved in the router; update the scripts, proxy binding, and firewall scope if it changes.
+- No public DNS, router forwarding, or public-Internet exposure is required. The LAN IPv4 may change unless reserved in the router. The launch and firewall scripts detect the active default-route IPv4 automatically when `-LanHost` is omitted.
 
 ### Windows firewall configuration
 Run `configure-lan-firewall.ps1` from an elevated PowerShell after confirming the host LAN address. Preview first with `-WhatIf`, inspect the proposed changes, then run without `-WhatIf` to apply them. It exports the current firewall policy to `%USERPROFILE%\.soc_portal_gui\firewall-before-socportal-<timestamp>.wfw` before applying changes.
@@ -37,8 +37,8 @@ Use an elevated window for the firewall preview and configuration. The firewall 
 ```powershell
 cd "$HOME\SecOps-Tier-1-GUI"
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-.\configure-lan-firewall.ps1 -LanHost 172.20.10.2 -HttpsPort 3000 -WhatIf
-.\configure-lan-firewall.ps1 -LanHost 172.20.10.2 -HttpsPort 3000
+.\configure-lan-firewall.ps1 -HttpsPort 3000 -WhatIf
+.\configure-lan-firewall.ps1 -HttpsPort 3000
 ```
 
 Stop the existing local backend with Ctrl+C in its PowerShell window before switching it to LAN mode; do not run two backend instances against the same SQLite database. In a regular PowerShell window, start the backend and keep it open:
@@ -47,7 +47,7 @@ Stop the existing local backend with Ctrl+C in its PowerShell window before swit
 cd "$HOME\SecOps-Tier-1-GUI"
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 $env:SOC_PORTAL_DATA_DIR = "$HOME\.soc_portal_gui"
-.\run-lan.ps1 -LanHost 172.20.10.2 -HttpsPort 3000
+.\run-lan.ps1 -HttpsPort 3000
 ```
 
 In a second regular PowerShell window, start Caddy and keep it open:
@@ -55,7 +55,7 @@ In a second regular PowerShell window, start Caddy and keep it open:
 ```powershell
 cd "$HOME\SecOps-Tier-1-GUI"
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-.\run-caddy.ps1 -LanHost 172.20.10.2 -HttpsPort 3000
+.\run-caddy.ps1 -HttpsPort 3000
 ```
 
 After Caddy starts, get the root-certificate fingerprint to verify with each client through an independent trusted channel:
@@ -69,7 +69,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $RootCert
 Copy only `root.crt` from the host to the client using a trusted method. First compare its SHA-256 fingerprint with the value communicated through a separate trusted channel. Stop if the values differ; do not import the file or bypass browser warnings.
 
 ```powershell
-$PortalHost = "172.20.10.2"
+$PortalHost = "<host-LAN-IPv4>"
 $RootCert = Join-Path $HOME "Downloads\root.crt"
 $ExpectedSha256 = (Read-Host "Enter the 64-character SHA-256 fingerprint verified out-of-band") -replace "\s", ""
 if ($ExpectedSha256 -notmatch "^[A-Fa-f0-9]{64}$") { throw "Fingerprint must contain exactly 64 hexadecimal characters." }

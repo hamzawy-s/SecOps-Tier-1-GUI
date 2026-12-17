@@ -69,7 +69,7 @@
       {
         "enabled": true,
         "path": "~/soc-analyst-portal/data/config.json",
-        "label": "SOC Analyst Portal data/config.json (legacy copy)",
+        "label": "SycOps System data/config.json (legacy copy)",
         "keys": {
           "splunk_server": {"service": "splunk", "type": "host"},
           "splunk_hec_url": {"service": "splunk", "type": "url"},
@@ -79,7 +79,7 @@
       {
         "enabled": true,
         "path": "~/.local/share/secops-tier1-gui/config.json",
-        "label": "SecOps Tier 1 GUI data/config.json",
+        "label": "SycOps System data/config.json",
         "keys": {
           "splunk_server": {"service": "splunk", "type": "host"},
           "splunk_hec_url": {"service": "splunk", "type": "url"},

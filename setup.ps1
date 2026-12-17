@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
-Write-Host "== SecOps Tier 1 GUI Installer (Windows) =="
+Write-Host "== SycOps System Installer (Windows) =="
 
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
   Write-Error "Python 3.10+ is required. Install Python from https://www.python.org/downloads/ and re-run."

@@ -1,11 +1,24 @@
 param(
-  [string]$LanHost = "172.20.10.2",
+  [string]$LanHost = "",
   [ValidateRange(1, 65535)]
   [int]$HttpsPort = 3000
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+if (-not $LanHost) {
+  $LanHost = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+    Sort-Object RouteMetric |
+    Select-Object -First 1 |
+    ForEach-Object {
+      Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $_.InterfaceIndex -AddressState Preferred -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike "169.254.*" } |
+        Sort-Object PrefixLength |
+        Select-Object -First 1 -ExpandProperty IPAddress
+    }
+  if (-not $LanHost) { throw "Could not determine the active LAN IPv4 address." }
+}
 
 $parsedIp = $null
 if (-not [System.Net.IPAddress]::TryParse($LanHost, [ref]$parsedIp) -or $parsedIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {

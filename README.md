@@ -1,6 +1,6 @@
-# SecOps Tier 1 GUI
+# SycOps System
 
-A web-based SOC Analyst Portal for Tier 1 investigations. SecOps Tier 1 GUI gives analysts one place to review security alerts from Splunk, investigate incident details, submit Tier 1 decisions to Shuffle SOAR, and track incident progress using available workflow evidence.
+A web-based security operations portal for Tier 1 investigations. SycOps System gives analysts one place to review security alerts from Splunk, investigate incident details, submit Tier 1 decisions to Shuffle SOAR, and track incident progress using available workflow evidence.
 
 > **Screenshots:** Screenshots will be added later (no packaged screenshots are included in this repository yet).
 
@@ -13,7 +13,7 @@ A web-based SOC Analyst Portal for Tier 1 investigations. SecOps Tier 1 GUI give
 
 ## Overview
 
-SecOps Tier 1 GUI is designed for a **Tier 1 SOC Analyst** workflow. It runs locally on the analyst workstation and communicates with Splunk and Shuffle over the network.
+SycOps System is designed for Tier 1, Tier 2, Tier 3, and administrator workflows. It runs locally on the analyst workstation and communicates with Splunk and Shuffle over the network.
 
 The portal integrates with:
 
@@ -31,9 +31,9 @@ The portal integrates with:
 
 ### A. Sign-in and Account Provisioning
 - Login-first portal: unauthenticated visitors see the sign-in page only (no public registration, no in-app admin creation).
-- Accounts are provisioned out-of-band by the SOC administrator (`aya` = Tier 1, `anas` = Tier 2, `admin` = Administrator).
+- Accounts are created by an administrator. The available roles are `TIER1_ANALYST`, `TIER2_ANALYST`, `TIER3_ANALYST`, and `ADMIN`.
 - Initial passwords are temporary and must be changed at first sign-in.
-- Administrators can manage users and configure Splunk/Shuffle connections afterwards.
+- `TIER3_ANALYST` accounts receive the Tier 3 workspace; `ADMIN` retains user management, connection settings, and access to all tiers.
 
 ### B. Dashboard (Overview)
 - Alert/incident overview cards and severity statistics.
@@ -106,13 +106,13 @@ The UI shows **confirmed workflow states** where evidence is available (for exam
 - Save local portal access settings (admin username/password change).
 - View local decision/audit records stored by the portal (local decision history and tracked workflow references).
 
-### I. Tier 3 Incident Command (Administrator)
-The existing `ADMIN` role also provides the Tier 3 SOC-lead workspace; no new role or changes to WF1/WF2/WF3 are required.
+### I. Tier 3 Incident Command (`TIER3_ANALYST` / `ADMIN`)
+Tier 3 has a dedicated `TIER3_ANALYST` role. Administrators can create Tier 3 accounts in **User Accounts**; `ADMIN` accounts also retain Tier 3 access and administration. Tier 3 analysts do not get Tier 1, Tier 2, user-management, or connection-settings access.
 
 - **Explicit WF3 intake:** an administrator starts a sync. Only WF3 execution records whose status is `TIER2_ACTION_REQUIRED`, with a valid execution and incident reference, are imported. Cases are stored locally and duplicate executions are skipped. A Shuffle/WF3 connection failure is reported; existing cases remain available.
 - **Investigation workspace:** lifecycle transitions, assignment, append-only notes, evidence references, IOC tracking, MITRE ATT&CK mappings, root-cause analysis, remediation verification, and generated incident reports.
 - **Threat hunts:** saved Splunk searches run on the server using configured Splunk credentials. Searches are bounded to 90 days and 100 results, require an `index=` or `sourcetype=` scope, and reject destructive SPL commands.
-- **Response governance:** high-impact actions require approval by a different administrator. The portal records proposals, approvals, and analyst-entered execution/rollback evidence; **it never executes endpoint isolation, blocking, account changes, or other response commands**.
+- **Response governance:** high-impact actions require approval by a different Tier 3 analyst or administrator. The portal records proposals, approvals, and analyst-entered execution/rollback evidence; **it never executes endpoint isolation, blocking, account changes, or other response commands**.
 - **Operations:** severity-based acknowledgement/containment/resolution SLA targets, audit history, and case metrics are local to the portal database.
 
 Tier 3 data is not inferred when source records are missing. The workspace identifies unavailable Tier 1/2 or original-alert context. Live WF3 intake depends on Shuffle returning the expected execution fields; no workflow-side changes are made by this module.
@@ -191,7 +191,7 @@ Open the application:
 http://127.0.0.1:3000
 ```
 
-After signing in as an `ADMIN`, configure Splunk and Shuffle from **Connections & Settings**. Use **Tier 3 Dashboard → Sync eligible WF3 escalations** to import only eligible `TIER2_ACTION_REQUIRED` executions. The Tier 3 workspace and its API are administrator-only.
+After signing in as an `ADMIN`, configure Splunk and Shuffle from **Connections & Settings**, then create Tier 3 accounts from **User Accounts** by selecting `TIER3_ANALYST`. Tier 3 users open the Tier 3 dashboard directly; local case work remains available even if integrations are not configured. WF3 synchronization and Splunk hunts require their respective integrations.
 
 Stop the app:
 
@@ -244,7 +244,7 @@ The portal stores connection settings locally (server-side) and masks secret val
 
 ```mermaid
 flowchart TB
-    SE[Splunk Enterprise] <-->|Management API search / events| P[SecOps Tier 1 GUI<br/>SOC Analyst Portal]
+    SE[Splunk Enterprise] <-->|Management API search / events| P[SycOps System<br/>Security Operations Portal]
     P -->|Tier 1 decision webhook<br/>(existing WF2 webhook)| WF2[Shuffle WF2]
     WF2 -->|Escalation path / workflow handoff| WF3[Shuffle WF3]
 ```
@@ -256,7 +256,7 @@ flowchart LR
     SD[Splunk Detection] --> WF1[WF1]
     WF1 -->|Publish incident/event| HEC[Splunk HEC / Splunk Index]
     WF1 -->|Incident intake| WF2I[WF2 Incident Intake]
-    HEC --> P[SecOps Tier 1 GUI]
+    HEC --> P[SycOps System]
     P -->|Tier 1 decision| WF2D[WF2 Decision Webhook]
     WF2D --> WF3[WF3 when escalated]
 ```

@@ -26,6 +26,22 @@ def test_password_change_template_exists_and_is_separate():
     assert "Register" not in text
 
 
+def test_branding_is_consistent_across_application_templates():
+    index = (TEMPLATES / "index.html").read_text(encoding="utf-8")
+    login = (TEMPLATES / "login.html").read_text(encoding="utf-8")
+    change_password = (TEMPLATES / "change-password.html").read_text(encoding="utf-8")
+    settings = (TEMPLATES / "settings.html").read_text(encoding="utf-8")
+
+    assert '<title>SycOps System</title>' in index
+    assert '<div class="brand-title">SycOps System</div>' in index
+    assert "<h1>SycOps System</h1>" in login
+    assert "<title>SycOps System - Sign In</title>" in login
+    assert "SycOps System" in change_password
+    assert "SycOps System" in settings
+    for template in (index, login, change_password, settings):
+        assert "SecOps Tier" not in template
+
+
 def test_login_success_forces_a_dashboard_document_load():
     script = (ROOT / "frontend" / "static" / "js" / "login.js").read_text(encoding="utf-8")
     assert "function authenticatedPageUrl(path)" in script

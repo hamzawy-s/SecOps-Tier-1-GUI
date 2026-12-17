@@ -1,4 +1,4 @@
-/* SOC Analyst Portal - Frontend App */
+/* SycOps System - Frontend App */
 const state = {
   reviewQueue: [],
   me: null,
@@ -104,13 +104,16 @@ function setPill(el, status) {
 function roleAllowed(role, page) {
   const t1 = new Set(['overview','alerts','alert-detail','investigations','escalated','history','review']);
   const t2 = new Set(['tier2-overview','tier2-cases','tier2-case-detail','tier2-my']);
+  const t3 = new Set(['tier3-overview','tier3-cases','tier3-case-detail','tier3-hunts','tier3-actions','tier3-remediation','tier3-iocs','tier3-reports','tier3-audit']);
   const admin = new Set(['overview','alerts','alert-detail','investigations','escalated','history','review','tier2-overview','tier2-cases','tier2-case-detail','tier2-my','tier3-overview','tier3-cases','tier3-case-detail','tier3-hunts','tier3-actions','tier3-remediation','tier3-iocs','tier3-reports','tier3-audit','admin-users','settings']);
   if (role === 'ADMIN') return admin.has(page);
   if (role === 'TIER2_ANALYST') return t2.has(page);
+  if (role === 'TIER3_ANALYST') return t3.has(page);
   return t1.has(page); // TIER1_ANALYST default
 }
 function defaultPageForRole(role) {
   if (role === 'TIER2_ANALYST') return 'tier2-overview';
+  if (role === 'TIER3_ANALYST') return 'tier3-overview';
   return 'overview';
 }
 function applyRoleNav() {
@@ -120,6 +123,7 @@ function applyRoleNav() {
     let show = false;
     if (role === 'ADMIN') show = true;
     else if (role === 'TIER2_ANALYST') show = (r === 'tier2');
+    else if (role === 'TIER3_ANALYST') show = (r === 'tier3');
     else show = (r === 'tier1'); // tier1 only; admin-only/settings hidden
     // admin also sees tier1+tier2+admin nav items
     btn.style.display = show ? '' : 'none';
@@ -129,6 +133,7 @@ function applyRoleNav() {
     let show = false;
     if (role === 'ADMIN') show = true;
     else if (role === 'TIER2_ANALYST') show = (r === 'tier2');
+    else if (role === 'TIER3_ANALYST') show = (r === 'tier3');
     else show = false;
     sep.style.display = show ? '' : 'none';
   });
@@ -438,7 +443,7 @@ async function init() {
 
     applyRoleNav();
 
-    // Never request Tier 1 connection data from a Tier 2 session.
+    // Tier 3 access is local and does not require the integration settings.
     if (role === 'TIER1_ANALYST' || role === 'ADMIN') {
       await refreshStatus();
       fillSetupForm();
@@ -449,7 +454,7 @@ async function init() {
     }
 
     const configured = !!(state.me && state.me.configured);
-    if (!configured) {
+    if (!configured && role !== 'TIER3_ANALYST') {
       // No first-run setup wizard: the administrator configures connections from Settings.
       if (role === 'ADMIN') {
         showPage('settings');
@@ -469,6 +474,12 @@ async function init() {
     if (role === 'TIER2_ANALYST') {
       showPage(start || 'tier2-overview');
       await loadTier2Cases();
+      return;
+    }
+
+    if (role === 'TIER3_ANALYST') {
+      $('setupWizard').style.display = 'none';
+      showPage(start || 'tier3-overview');
       return;
     }
 

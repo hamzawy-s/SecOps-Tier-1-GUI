@@ -38,10 +38,12 @@ STATIC = FRONTEND / "static"
 
 TIER1_ROLES = {"TIER1_ANALYST", "ADMIN"}
 TIER2_ROLES = {"TIER2_ANALYST", "ADMIN"}
+TIER3_ROLES = {"TIER3_ANALYST", "ADMIN"}
 ADMIN_ROLES = {"ADMIN"}
 ROLE_HOME = {
     "TIER1_ANALYST": "/#overview",
     "TIER2_ANALYST": "/#tier2-overview",
+    "TIER3_ANALYST": "/#tier3-overview",
     "ADMIN": "/#overview",
 }
 LEGACY_ROLE = "ADMIN"
@@ -475,10 +477,11 @@ class Handler(BaseHTTPRequestHandler):
         # role-aware gating
         tier1_roles = TIER1_ROLES
         tier2_roles = TIER2_ROLES
+        tier3_roles = TIER3_ROLES
         admin_roles = ADMIN_ROLES
 
         if path == "/api/tier3" or path.startswith("/api/tier3/"):
-            sess = self._require_auth_api(roles=admin_roles)
+            sess = self._require_auth_api(roles=tier3_roles)
             if not sess:
                 return
             return self._handle_tier3_get(path, qs)
@@ -797,7 +800,7 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
         if path == "/api/tier3" or path.startswith("/api/tier3/"):
-            if sess.get("role") not in ADMIN_ROLES:
+            if sess.get("role") not in TIER3_ROLES:
                 return self._send_json(403, {"ok": False, "error": "Forbidden"})
             if not isinstance(body, dict):
                 return self._send_json(400, {"ok": False, "error": "Request body must be a JSON object"})
@@ -1329,7 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
         role = str(body.get("role") or "").strip().upper()
         display_name = str(body.get("display_name") or username).strip()
         email = str(body.get("email") or "").strip() or None
-        if role not in ("TIER1_ANALYST","TIER2_ANALYST","ADMIN"):
+        if role not in VALID_ROLES:
             return self._send_json(400, {"ok": False, "error": "Invalid role"})
         if len(username) < 3:
             return self._send_json(400, {"ok": False, "error": "Username must be at least 3 characters"})
@@ -1483,7 +1486,7 @@ def run():
     cfg = load_config()  # ensures data dir + config exist
     _ensure_admin_user_from_legacy(cfg)
     server = ThreadingHTTPServer((host, port), Handler)
-    print("SecOps Tier 1 GUI running (LAN)" if not is_loopback else "SecOps Tier 1 GUI running (LOCAL WORKSTATION)")
+    print("SycOps System running (LAN)" if not is_loopback else "SycOps System running (LOCAL WORKSTATION)")
     print(f"  Local: http://127.0.0.1:{port}")
     if not is_loopback:
         print(f"  LAN: http://{host}:{port}")

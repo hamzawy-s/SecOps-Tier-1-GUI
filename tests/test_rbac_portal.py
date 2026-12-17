@@ -234,9 +234,30 @@ class RBACPortalTests(unittest.TestCase):
         status, html, _ = c.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn('id="page-overview"', html)
+        self.assertIn('<div class="brand-title">SycOps System</div>', html)
         status, me, _ = c.request("GET", "/api/auth/me")
         self.assertEqual(status, 200)
         self.assertEqual(me["role"], "TIER1_ANALYST")
+
+    def test_dashboard_branding_is_shared_by_all_roles(self):
+        from backend import security
+        from backend.database import database
+
+        database.create_user(
+            "tier3-brand", security.hash_password("Tier3-Brand-Pass1"),
+            "TIER3_ANALYST", display_name="Tier 3 Brand",
+        )
+        for username, password in (
+            ("aya", "Aya-Test-Pass1"),
+            ("anas", "Anas-Test-Pass1"),
+            ("tier3-brand", "Tier3-Brand-Pass1"),
+            ("admin", "Admin-Test-Pass1"),
+        ):
+            with self.subTest(role=username):
+                client, _ = self.login(username, password)
+                status, html, _ = client.request("GET", "/")
+                self.assertEqual(status, 200)
+                self.assertIn('<div class="brand-title">SycOps System</div>', html)
 
     def test_disabled_or_demoted_account_loses_existing_session(self):
         from backend.database import database
@@ -475,7 +496,10 @@ class RBACPortalTests(unittest.TestCase):
         self.assertEqual(result["created"], 1)
         return admin, result["cases"][0]["case_id"]
 
-    def test_tier3_endpoints_are_admin_only_and_mutations_require_csrf(self):
+    def test_tier3_endpoints_allow_tier3_role_but_not_tier1_or_tier2(self):
+        from backend import main, security
+        from backend.database import database
+
         for username, password in (("aya", "Aya-Test-Pass1"), ("anas", "Anas-Test-Pass1")):
             client, _ = self.login(username, password)
             status, body, _ = client.request("GET", "/api/tier3/dashboard")
@@ -483,11 +507,54 @@ class RBACPortalTests(unittest.TestCase):
             status, body, _ = client.request("POST", "/api/tier3/sync", {})
             self.assertEqual(status, 403, body)
 
+        database.create_user(
+            "tier3-analyst", security.hash_password("Tier3-Test-Pass1"),
+            "TIER3_ANALYST", display_name="Tier 3 Analyst",
+        )
+        tier3, user = self.login("tier3-analyst", "Tier3-Test-Pass1")
+        self.assertEqual(user["role"], "TIER3_ANALYST")
+        status, body, _ = tier3.request("GET", "/api/tier3/dashboard")
+        self.assertEqual(status, 200, body)
+        for path in ("/api/alerts", "/api/tier2/cases", "/api/admin/users"):
+            status, body, _ = tier3.request("GET", path)
+            self.assertEqual(status, 403, path)
+
+        with patch.object(main.shuffle_int, "get_tier2_cases", return_value={
+            "ok": True, "source": "wf3_executions", "cases": [],
+        }):
+            status, body, _ = tier3.request("POST", "/api/tier3/sync", {}, csrf=True)
+        self.assertEqual(status, 200, body)
+
         admin, _ = self.login("admin", "Admin-Test-Pass1")
         status, body, _ = admin.request("GET", "/api/tier3/dashboard")
         self.assertEqual(status, 200, body)
         status, body, _ = admin.request("POST", "/api/tier3/sync", {})
         self.assertEqual(status, 403, body)
+
+    def test_admin_can_create_tier3_accounts_and_assign_cases_to_them(self):
+        admin, case_id = self.create_tier3_case("t3-role-creation")
+        status, created, _ = admin.request("POST", "/api/admin/users", {
+            "username": "newtier3",
+            "display_name": "New Tier 3 Analyst",
+            "email": "tier3@example.test",
+            "role": "TIER3_ANALYST",
+            "password": "Tier3-Create-Pass1",
+        }, csrf=True)
+        self.assertEqual(status, 200, created)
+        self.assertEqual(created["user"]["role"], "TIER3_ANALYST")
+        self.assertTrue(created["user"]["must_change_password"])
+
+        from backend import security
+        from backend.database import database
+        database.create_user(
+            "tier3-assignee", security.hash_password("Tier3-Assign-Pass1"),
+            "TIER3_ANALYST", display_name="Tier 3 Assignee",
+        )
+        status, assigned, _ = admin.request("POST", f"/api/tier3/cases/{case_id}/assign", {
+            "assignee": "tier3-assignee",
+        }, csrf=True)
+        self.assertEqual(status, 200, assigned)
+        self.assertEqual(assigned["case"]["assigned_to"], "tier3-assignee")
 
     def test_tier3_intake_uses_only_actual_wf3_escalation_and_is_idempotent(self):
         from backend import main

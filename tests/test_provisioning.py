@@ -99,6 +99,28 @@ class ProvisioningTests(unittest.TestCase):
         for password in ("Aya-Test-Pass1", "Anas-Test-Pass1", "Admin-Test-Pass1"):
             self.assertNotIn(password.encode(), raw)
 
+    def test_provisions_a_tier3_analyst_account(self):
+        data = json.loads(self.bootstrap.read_text(encoding="utf-8"))
+        data["accounts"].append({
+            "username": "tier3ops", "display_name": "Tier 3 Ops",
+            "email": "tier3ops@example.test", "role": "TIER3_ANALYST",
+            "password": "Tier3-Ops-Pass1", "temporary": True,
+        })
+        bootstrap = Path(self.tmp.name) / "tier3-bootstrap.json"
+        bootstrap.write_text(json.dumps(data), encoding="utf-8")
+        secure_bootstrap_file(bootstrap)
+
+        result = run_provision(self.data, bootstrap, "--keep-bootstrap")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        conn = self.db()
+        tier3_user = conn.execute(
+            "SELECT role,password_hash,must_change_password FROM users WHERE username='tier3ops'"
+        ).fetchone()
+        conn.close()
+        self.assertEqual(tier3_user["role"], "TIER3_ANALYST")
+        self.assertTrue(tier3_user["password_hash"].startswith("pbkdf2$"))
+        self.assertEqual(tier3_user["must_change_password"], 1)
+
     def test_provisioning_is_idempotent_and_preserves_unrelated_users(self):
         res = run_provision(self.data, self.bootstrap, "--keep-bootstrap")
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)

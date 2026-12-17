@@ -26,7 +26,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 4. Open http://127.0.0.1:3000
 
-After signing in as an `ADMIN`, configure Splunk and Shuffle under **Connections & Settings**. Tier 3 administrators can import eligible WF3 `TIER2_ACTION_REQUIRED` executions from the **Tier 3 Dashboard**. If Shuffle/WF3 is unavailable, the portal reports the failure and keeps existing local cases intact.
+After signing in as an `ADMIN`, configure Splunk and Shuffle under **Connections & Settings**, then create a user with the `TIER3_ANALYST` role from **User Accounts**. Tier 3 users can work local cases without integration setup; importing eligible WF3 `TIER2_ACTION_REQUIRED` executions requires Shuffle. If Shuffle/WF3 is unavailable, the portal reports the failure and keeps existing local cases intact.
 
 ## Windows LAN portal (one shared server)
 

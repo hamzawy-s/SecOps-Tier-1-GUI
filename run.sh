@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 HOST="${PORTAL_HOST:-127.0.0.1}"
 PORT="${PORTAL_PORT:-3000}"
 
-echo "== SecOps Tier 1 GUI =="
+echo "== SycOps System =="
 
 # Prefer the project virtualenv. Fall back to the system interpreter when the
 # venv cannot be created on this host (some distros ship python3 without venv),

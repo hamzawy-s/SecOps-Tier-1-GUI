@@ -295,8 +295,8 @@ def case_bundle(case_id):
 def assign_case(case_id, assignee, actor):
     assignee = _text({"assignee": assignee}, "assignee", required=True, limit=80)
     user = database.get_user_by_username(assignee)
-    if not user or user.get("active") != 1 or user.get("role") != "ADMIN":
-        raise Tier3Error(400, "Assignee must be an active Tier 3 (ADMIN) account")
+    if not user or user.get("active") != 1 or user.get("role") not in {"TIER3_ANALYST", "ADMIN"}:
+        raise Tier3Error(400, "Assignee must be an active Tier 3 analyst or administrator")
     at = _now()
     if not tier3_db.set_assignment(case_id, assignee, actor, at):
         raise Tier3Error(404, "Tier 3 case not found")

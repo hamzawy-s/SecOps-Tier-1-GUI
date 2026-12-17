@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-time, idempotent account provisioning for the SOC Analyst Portal.
+"""One-time, idempotent account provisioning for SycOps System.
 
 Reads account definitions from a protected bootstrap JSON file, creates the
 reserved accounts if missing, reconciles their identity/role, and migrates a
@@ -59,7 +59,7 @@ def _validate_spec(raw: dict) -> AccountSpec:
     email = str(raw.get("email") or "").strip()
     if len(username) < 3:
         raise ProvisionError(f"invalid username in bootstrap: {username!r}")
-    if role not in ("TIER1_ANALYST", "TIER2_ANALYST", "ADMIN"):
+    if role not in ("TIER1_ANALYST", "TIER2_ANALYST", "TIER3_ANALYST", "ADMIN"):
         raise ProvisionError(f"invalid role for {username!r}")
     if len(password) < 10 or not any(c.islower() for c in password) or not any(c.isupper() for c in password) or not any(c.isdigit() for c in password):
         raise ProvisionError(f"weak bootstrap password for {username!r}")

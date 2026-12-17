@@ -28,7 +28,7 @@ if ($FirewallOnly) {
   Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   New-NetFirewallRule `
     -Name $ruleName `
-    -DisplayName "SecOps Portal HTTP from LAN (TCP $Port)" `
+    -DisplayName "SycOps System HTTP from LAN (TCP $Port)" `
     -Direction Inbound `
     -Enabled True `
     -Action Allow `

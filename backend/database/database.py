@@ -196,7 +196,7 @@ def list_workflow_refs(incident_id: str):
 
 
 # --- users (RBAC) ---
-VALID_ROLES = {"TIER1_ANALYST", "TIER2_ANALYST", "ADMIN"}
+VALID_ROLES = {"TIER1_ANALYST", "TIER2_ANALYST", "TIER3_ANALYST", "ADMIN"}
 
 
 def create_user(username, password_hash, role, display_name=None, created_by=None, email=None, must_change_password=False, password_changed_at=None):
